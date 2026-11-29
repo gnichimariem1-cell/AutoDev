@@ -27,11 +27,19 @@ les noms de champs, SANS accents ni caracteres speciaux) :
 IMPORTANT : les noms de champs doivent etre exactement "id", "titre", "description",
 "criteres_acceptation", "priorite" (AUCUN accent, AUCUNE apostrophe dans les noms de champs).
 
+Ajoute au meme JSON une liste "questions" : les choix que tu as faits SEUL parce que le besoin
+ne les precisait pas (de 0 a 5, les plus importants), chacun avec ce schema EXACT :
+{{"id": "Q1", "user_stories": ["US13"], "question": "... ?", "options": ["option appliquee", "autre option"], "choix": 0}}
+"choix" est l'indice de l'option que tes user stories appliquent. Ne pose pas de question sur ce
+que le besoin dit deja clairement. Si le besoin contient des « Precisions apres relecture »,
+applique-les et ne repose pas ces questions. Aucun choix fait seul : "questions": [].
+
 Besoin :
 {besoin_json}
 """
 
-CHAMPS_ATTENDUS = ["id", "titre", "description", "criteres_acceptation", "priorite", "user_stories"]
+CHAMPS_ATTENDUS = ["id", "titre", "description", "criteres_acceptation", "priorite", "user_stories",
+                   "questions", "question", "options", "choix"]
 
 
 def _cle_simplifiee(texte: str) -> str:
@@ -252,7 +260,7 @@ def _completer(sortie: SortiePO, manquantes: list[str]) -> SortiePO:
             criteres_acceptation=[f"La fonctionnalite « {fonctionnalite} » est disponible et fonctionne"],
             priorite="moyenne",
         ))
-    return SortiePO(user_stories=stories)
+    return SortiePO(user_stories=stories, questions=sortie.questions)
 
 
 def generer_user_stories(besoin: BesoinUtilisateur) -> SortiePO:

@@ -13,9 +13,11 @@ class BesoinUtilisateur(BaseModel):
     demande_verifiee: bool = False
     # Trace pour le rapport : demande d'origine et scenario choisi, vide sinon
     origine: str = ""
+    # True : le run s'arrete apres le Product Owner pour faire relire les user stories
+    relire_user_stories: bool = False
 
 # Champs de BesoinUtilisateur propres a AutoDev, jamais envoyes aux agents
-CHAMPS_SUIVI_BESOIN = {"demande_verifiee", "origine"}
+CHAMPS_SUIVI_BESOIN = {"demande_verifiee", "origine", "relire_user_stories"}
 
 
 class ScenarioDemande(BaseModel):
@@ -41,9 +43,20 @@ class UserStory(BaseModel):
     criteres_acceptation: list[str]
     priorite: Literal["haute", "moyenne", "basse"]
 
+class QuestionPO(BaseModel):
+    """Un choix que le Product Owner a fait seul, parce que la demande ne le precisait pas"""
+    id: str
+    user_stories: list[str] = []
+    question: str
+    options: list[str]
+    choix: int = 0  # option appliquee dans les user stories actuelles
+
+
 class SortiePO(BaseModel):
     """Sortie de l'Agent 2 (Product Owner)"""
     user_stories: list[UserStory]
+    # Choix a faire confirmer par l'utilisateur pendant la relecture
+    questions: list[QuestionPO] = []
 
 class SortieArchitecte(BaseModel):
     """Sortie de l'Architect Agent"""

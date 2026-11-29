@@ -11,6 +11,18 @@ def continuer_ou_abandonner(etat: EtatPipeline) -> str:
     return "abandon" if etat.get("erreur") else "continuer"
 
 
+def apres_po(etat: EtatPipeline) -> str:
+    """Apres le Product Owner : l'approbation si la relecture est demandee, sinon l'Architect."""
+    if etat.get("erreur"):
+        return "abandon"
+    return "approbation" if getattr(etat.get("besoin"), "relire_user_stories", False) else "continuer"
+
+
+def apres_approbation(etat: EtatPipeline) -> str:
+    """Apres l'approbation : le Product Owner refait les user stories s'il y a des precisions."""
+    return "po" if etat.get("renvoyer_po") else "architect"
+
+
 def router_qa_backend(etat: EtatPipeline) -> str:
     if etat.get("erreur"):
         return "abandon"

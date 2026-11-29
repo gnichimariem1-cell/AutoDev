@@ -159,3 +159,106 @@ def test_filtre_echec_ne_montre_pas_les_echecs_e2e(monkeypatch):
     assert app.runs_pour_tableau("Échec")[1] == ["c"]
     assert app.runs_pour_tableau("Échecs E2E")[1] == ["a"]
     assert app.runs_pour_tableau("Blocage machine")[1] == ["b"]
+
+
+# ---------- Remarque 1 : relecture des user stories avant l'Architect ----------
+
+def _graphe_test(tmp_path, monkeypatch):
+    from langgraph.checkpoint.memory import MemorySaver
+    from src.agent_orchestrateur import graphe as module_graphe, noeuds
+    from src.common.schemas import SortiePO, UserStory
+
+    appels = []
+
+    def faux_po(etat):
+        appels.append(etat["besoin"].description)
+        return {"user_stories": SortiePO(user_stories=[UserStory(
+            id="US1", titre="T", description="D", criteres_acceptation=["C"], priorite="haute")])}
+
+    def faux_architect(etat):
+        appels.append("architect")
+        return {"erreur": "arret du test apres l'Architect", "etape": "architect"}
+
+    monkeypatch.setattr(noeuds, "noeud_po", faux_po)
+    monkeypatch.setattr(noeuds, "noeud_architect", faux_architect)
+    return module_graphe.construire_graphe(checkpointer=MemorySaver()), appels
+
+
+def _besoin(relire):
+    from src.common.schemas import BesoinUtilisateur
+    return BesoinUtilisateur(titre_projet="Labo", description="Demande", utilisateurs_cibles="chercheurs",
+                             fonctionnalites_cles=["import"], demande_verifiee=True, relire_user_stories=relire)
+
+
+def test_relecture_arrete_le_run_apres_le_product_owner(tmp_path, monkeypatch):
+    graphe, appels = _graphe_test(tmp_path, monkeypatch)
+    config = {"configurable": {"thread_id": "r1"}}
+    list(graphe.stream({"besoin": _besoin(True), "succes": True}, config, stream_mode="updates"))
+    assert graphe.get_state(config).next == ("approbation",)
+    assert appels == ["Demande"]                    # l'Architect n'a pas demarre
+
+
+def test_sans_relecture_le_run_continue(tmp_path, monkeypatch):
+    graphe, appels = _graphe_test(tmp_path, monkeypatch)
+    config = {"configurable": {"thread_id": "r2"}}
+    list(graphe.stream({"besoin": _besoin(False), "succes": True}, config, stream_mode="updates"))
+    assert appels == ["Demande", "architect"]
+
+
+def test_precisions_renvoient_au_product_owner_puis_approbation(tmp_path, monkeypatch):
+    graphe, appels = _graphe_test(tmp_path, monkeypatch)
+    config = {"configurable": {"thread_id": "r3"}}
+    list(graphe.stream({"besoin": _besoin(True), "succes": True}, config, stream_mode="updates"))
+    besoin = graphe.get_state(config).values["besoin"]
+    graphe.update_state(config, {"renvoyer_po": True, "besoin": besoin.model_copy(
+        update={"description": "Demande + colonne experience"})})
+    list(graphe.stream(None, config, stream_mode="updates"))
+    assert appels == ["Demande", "Demande + colonne experience"]
+    assert graphe.get_state(config).next == ("approbation",)   # arret de nouveau pour relire
+    graphe.update_state(config, {"renvoyer_po": False})
+    list(graphe.stream(None, config, stream_mode="updates"))
+    assert appels[-1] == "architect"
+
+
+def test_statut_a_approuver():
+    from src.agent_form import app
+    resultat = {"succes": True, "_a_approuver": True}
+    assert app.statut_du_run(resultat) == "A APPROUVER"
+    assert "approuve" in app.message_en_ce_moment(resultat)
+
+
+# ---------- Remarque 1, maquette G : les questions du Product Owner ----------
+
+def test_questions_du_po_lues_depuis_la_reponse():
+    from src.agent_po.product_owner import _valider
+    sortie = _valider({"user_stories": [{"id": "US13", "titre": "Import CSV", "description": "D",
+                                         "criteres_acceptation": ["C"], "priorite": "moyenne"}],
+                       "questions": [{"id": "Q1", "user_stories": ["US13"], "question": "Une ou plusieurs ?",
+                                      "options": ["Une seule", "Plusieurs"], "choix": 0}]})
+    assert sortie.questions[0].question == "Une ou plusieurs ?"
+    assert sortie.questions[0].options == ["Une seule", "Plusieurs"]
+
+
+def test_precisions_seulement_pour_les_choix_changes():
+    from src.agent_form import app
+    from src.common.schemas import QuestionPO
+    q1 = QuestionPO(id="Q1", user_stories=["US13"], question="Une ou plusieurs ?", options=["Une", "Plusieurs"])
+    q2 = QuestionPO(id="Q2", user_stories=["US10"], question="Quelle heure ?", options=["Toronto", "UTC"])
+    assert app.precisions_depuis_reponses([q1, q2], ["Une", "Toronto"]) == ""
+    texte = app.precisions_depuis_reponses([q1, q2], ["Plusieurs", "Toronto"])
+    assert "Une ou plusieurs ? (US13) : Plusieurs" in texte and "Quelle heure" not in texte
+
+
+def test_questions_affichees_pour_un_run_a_approuver(monkeypatch):
+    from types import SimpleNamespace
+    from src.agent_form import app
+    from src.common.schemas import QuestionPO
+    monkeypatch.setattr(app, "run_archive", lambda r: False)
+    q = QuestionPO(id="Q1", user_stories=["US13"], question="Une ou plusieurs ?", options=["Une", "Plusieurs"])
+    resultat = {"succes": True, "_a_approuver": True, "id_run": "r1",
+                "user_stories": SimpleNamespace(user_stories=[1, 2, 3], questions=[q])}
+    sorties = app.questions_pour(resultat)
+    assert sorties[0]["visible"] is True
+    assert sorties[2]["choices"] == ["Une", "Plusieurs"] and sorties[2]["value"] == "Une"
+    assert sorties[3]["visible"] is False
+    assert app.questions_pour({"succes": True})[0]["visible"] is False

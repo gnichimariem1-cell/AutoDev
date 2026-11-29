@@ -31,8 +31,11 @@ graph TD;
 	e2e(e2e)
 	correction_e2e(correction_e2e)
 	echec(echec)
+	approbation(approbation<hr/><small><em>__interrupt = before</em></small>)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> po;
+	approbation -.-> architect;
+	approbation -.-> po;
 	architect -. &nbsp;abandon&nbsp; .-> echec;
 	architect -. &nbsp;continuer&nbsp; .-> test_agent;
 	correction_backend -. &nbsp;abandon&nbsp; .-> echec;
@@ -54,6 +57,7 @@ graph TD;
 	frontend -. &nbsp;continuer&nbsp; .-> qa_frontend;
 	generation_e2e -. &nbsp;continuer&nbsp; .-> e2e;
 	generation_e2e -. &nbsp;abandon&nbsp; .-> echec;
+	po -.-> approbation;
 	po -. &nbsp;continuer&nbsp; .-> architect;
 	po -. &nbsp;abandon&nbsp; .-> echec;
 	qa_backend -. &nbsp;corriger&nbsp; .-> correction_backend;

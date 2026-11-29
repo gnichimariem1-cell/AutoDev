@@ -96,8 +96,14 @@ def _suivre(entree, config: dict, etat: dict):
     complet (identique a celui renvoye par GRAPHE.invoke)."""
     for evenement in GRAPHE.stream(entree, config=config, stream_mode="updates"):
         for noeud, mise_a_jour in evenement.items():
+            if noeud == "__interrupt__":  # arret avant l'approbation : signale juste apres
+                continue
             etat.update(mise_a_jour or {})
             yield noeud, etat
+    if en_attente_d_approbation(config["configurable"]["thread_id"]):
+        etat["_a_approuver"] = True
+        yield "approbation", etat
+        return
 
     if etat["succes"]:
         logger.info("=== Run termine avec SUCCES pour '%s' ===", etat["besoin"].titre_projet)
@@ -250,7 +256,33 @@ def _date_du_run(id_run: str) -> str:
 
 def etat_du_run(id_run: str) -> dict:
     """Dernier etat sauvegarde du run (vide s'il est inconnu)."""
-    return dict(GRAPHE.get_state({"configurable": {"thread_id": id_run}}).values or {})
+    snapshot = GRAPHE.get_state({"configurable": {"thread_id": id_run}})
+    etat = dict(snapshot.values or {})
+    if snapshot.next == ("approbation",):
+        etat["_a_approuver"] = True
+    return etat
+
+
+def en_attente_d_approbation(id_run: str) -> bool:
+    """Le run s'est arrete apres le Product Owner : ses user stories attendent d'etre relues."""
+    return GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next == ("approbation",)
+
+
+def preparer_approbation(id_run: str, precisions: str = "") -> None:
+    """Avant de reprendre un run en attente : sans precisions, il continue a l'Architect ;
+    avec des precisions, elles sont ajoutees a la demande et le Product Owner refait
+    les user stories (puis le run s'arrete de nouveau pour la relecture)."""
+    if not en_attente_d_approbation(id_run):
+        raise RepriseImpossible(f"Le run '{id_run}' n'attend pas d'approbation.")
+    config = {"configurable": {"thread_id": id_run}}
+    precisions = (precisions or "").strip()
+    mise_a_jour = {"renvoyer_po": bool(precisions)}
+    if precisions:
+        besoin = GRAPHE.get_state(config).values["besoin"]
+        mise_a_jour["besoin"] = besoin.model_copy(update={
+            "description": besoin.description.rstrip()
+            + "\n\nPrecisions apres relecture des user stories : " + precisions})
+    GRAPHE.update_state(config, mise_a_jour)
 
 
 def etapes_non_effectuees(valeurs) -> list[str]:
@@ -290,6 +322,8 @@ def historique_runs(limite: int = 30) -> list[dict]:
             statut, etape = "A PRECISER", "po"
         elif valeurs.get("erreur"):
             statut, etape = "PLANTAGE", valeurs.get("etape", "")
+        elif snapshot.next == ("approbation",):
+            statut, etape = "A APPROUVER", "po"
         elif snapshot.next:
             statut, etape = "INTERROMPU", snapshot.next[0]
         elif valeurs.get("succes"):

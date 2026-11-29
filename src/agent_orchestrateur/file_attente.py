@@ -40,6 +40,7 @@ TERMINE = "termine"
 ECHEC = "echec"
 ARRETE_MACHINE = "arrete (machine)"
 REMIS = "remis dans la file"
+A_APPROUVER = "user stories a approuver"
 
 
 class ProjetDejaDansLaFile(ValueError):
@@ -264,6 +265,11 @@ class FileAttente:
                         self._sauver()
             etat = run.evenements[-1][1] if run.evenements else {}
             element.id_run = etat.get("id_run") or run.id_run or element.id_run
+            if etat.get("_a_approuver"):
+                # La suite ecrirait dans le meme output/ : la file attend l'approbation
+                self._finir(element, A_APPROUVER, "relire et approuver dans « Runs existants »")
+                self.mettre_en_pause(f"{element.titre} : user stories a approuver")
+                return
             cause = cause_de_l_arret(etat, run.exception)
             message = "" if cause == "succes" else message_d_arret(etat, run.exception)
             if cause == "succes":

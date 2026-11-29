@@ -29,6 +29,9 @@ class EtatPipeline(TypedDict, total=False):
     # (etape "po", message dans "erreur") avec ses questions ou ses scenarios
     demande_a_preciser: AnalyseDemande
 
+    # Relecture des user stories : True = des precisions ont ete ajoutees, le Product Owner refait son travail
+    renvoyer_po: bool
+
     # Sorties des agents
     user_stories: SortiePO
     architecture: SortieArchitecte

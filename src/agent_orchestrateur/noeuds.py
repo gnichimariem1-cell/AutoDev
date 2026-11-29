@@ -384,6 +384,14 @@ _RAPPORTS_PAR_ETAPE = {
 }
 
 
+def noeud_approbation(etat: EtatPipeline) -> dict:
+    """Le graphe s'arrete AVANT ce noeud (interrupt_before) : il ne tourne qu'apres
+    l'approbation ou le renvoi des user stories, depuis « Runs existants »."""
+    logger.info("Relecture des user stories : %s",
+                "renvoi au Product Owner" if etat.get("renvoyer_po") else "approuvees")
+    return {}
+
+
 def noeud_echec(etat: EtatPipeline) -> dict:
     etape = etat["etape"]
     if etat.get("demande_a_preciser"):

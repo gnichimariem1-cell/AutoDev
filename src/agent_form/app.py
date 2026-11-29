@@ -26,9 +26,11 @@ from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline_en_direct, reprendre_pipeline_en_direct, point_de_reprise, RepriseImpossible,
     rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES,
     historique_runs, etat_du_run, FICHIER_ID_RUN, etapes_non_effectuees, DOSSIER_ARCHIVES,
+    preparer_approbation,
 )
 from src.agent_orchestrateur.file_attente import (
     FileAttente, ProjetDejaDansLaFile, meme_projet, chemin_par_defaut, conseil, EN_ATTENTE, EN_COURS, TERMINE, ECHEC, ARRETE_MACHINE, REMIS,
+    A_APPROUVER,
 )
 
 logger = configurer_logging()
@@ -281,10 +283,14 @@ LIBELLES_NOEUDS = {
     "e2e": "Tests E2E",
     "correction_e2e": "Correction apres les tests E2E",
     "echec": "Arret du pipeline",
+    "approbation": "Relecture des user stories",
 }
 
 
 def _ligne_titre(resultat) -> str:
+    if resultat.get("_a_approuver"):
+        return ("⏸ A APPROUVER — réponds aux questions du Product Owner dans « Run en cours », "
+                "puis approuve les user stories")
     noeud_en_cours = resultat.get("_en_cours")
     if noeud_en_cours and resultat.get("erreur"):
         return f"⏳ ARRET EN COURS — plantage de : {LIBELLES_NOEUDS.get(noeud_en_cours, noeud_en_cours)}"
@@ -682,7 +688,7 @@ ETAPES_ECHEC_LISIBLES = {"backend": "QA Backend", "frontend": "QA Frontend", "do
                          "e2e (machine)": "Tests E2E (machine)",
                          "docker (non effectuee)": "Validation Docker (Docker non joignable)",
                          "e2e (non effectues)": "Tests E2E (Docker non joignable)"}
-COULEURS_STATUT = {"ECHECS E2E": ("#FFFBEB", "#B45309"), "VALIDATION INCOMPLETE": ("#FFFBEB", "#B45309"),
+COULEURS_STATUT = {"A APPROUVER": ("#FFF7ED", "#C2410C"), "ECHECS E2E": ("#FFFBEB", "#B45309"), "VALIDATION INCOMPLETE": ("#FFFBEB", "#B45309"),
                    "BLOCAGE MACHINE": ("#F5F3FF", "#6D28D9"), "SUCCES": ("#ECFDF5", "#047857"), "ECHEC": ("#FEF2F2", "#B91C1C"),
                    "PLANTAGE": ("#FEF2F2", "#B91C1C"), "INTERROMPU": ("#FFF7ED", "#C2410C"),
                    "EN COURS": ("#FFF7ED", "#C2410C"), "A PRECISER": ("#FFFBEB", "#B45309")}
@@ -800,7 +806,7 @@ def _e(texte) -> str:
 # ---------- Historique ----------
 
 # Filtres de « Runs existants » : libelle -> debut du statut (None : tous les runs)
-FILTRES_RUNS = {"Tous": None, "Succès": "SUCCES", "Incomplet": "VALIDATION INCOMPLETE", "Échecs E2E": "ECHECS E2E",
+FILTRES_RUNS = {"Tous": None, "À approuver": "A APPROUVER", "Succès": "SUCCES", "Incomplet": "VALIDATION INCOMPLETE", "Échecs E2E": "ECHECS E2E",
                 "Échec": "ECHEC", "Blocage machine": "BLOCAGE MACHINE", "Plantage": "PLANTAGE",
                 "Interrompu": "INTERROMPU", "En cours": "EN COURS"}
 
@@ -979,6 +985,8 @@ def statut_du_run(resultat) -> str:
         return ""
     if resultat.get("_en_cours"):
         return "EN COURS"
+    if resultat.get("_a_approuver"):
+        return "A APPROUVER"
     if resultat.get("demande_a_preciser"):
         return "A PRECISER"
     if resultat.get("erreur"):
@@ -1002,6 +1010,15 @@ def message_en_ce_moment(resultat) -> str:
     statut = statut_du_run(resultat)
     if statut == "SUCCES":
         return "Termine : l'application est prete dans output/ (backend, frontend, Docker et plan de test)."
+    if statut == "A APPROUVER":
+        stories = getattr(resultat.get("user_stories"), "user_stories", None) or []
+        questions = getattr(resultat.get("user_stories"), "questions", None) or []
+        if questions:
+            return (f"Le Product Owner a écrit {len(stories)} user stories et te pose {len(questions)} "
+                    "question(s) ci-dessous, sur des choix que ta demande ne précisait pas. Réponds en un "
+                    "clic, puis approuve : aucun code n'est écrit avant.")
+        return (f"Le Product Owner a écrit {len(stories)} user stories, sans question. Relis-les (carte "
+                "« Product Owner »), puis approuve-les ci-dessous : aucun code n'est écrit avant.")
     if statut == "VALIDATION INCOMPLETE" and etapes_non_effectuees(resultat) == ["interface"]:
         return ("Termine, mais les scenarios d'interface n'ont pas ete joues : le navigateur n'est pas installe "
                 "dans l'image AutoDev (seuls les scenarios API ont ete lances). Reconstruis l'image AutoDev, "
@@ -1423,9 +1440,11 @@ def vue_run(resultat, avec_chrono=False) -> str:
     chrono = chrono_du_run(resultat) if avec_chrono else ""
     en_cours = statut == "EN COURS"
     fond_message = {"EN COURS": "#FFEDD5", "SUCCES": "#DCFCE7", "VALIDATION INCOMPLETE": "#FEF3C7",
+                    "A APPROUVER": "#FFEDD5",
                     "BLOCAGE MACHINE": "#EDE9FE",
                     "ECHECS E2E": "#FEF3C7"}.get(statut, "#FEE2E2")
     couleur_message = {"EN COURS": "#7C2D12", "SUCCES": "#14532D", "VALIDATION INCOMPLETE": "#78350F",
+                       "A APPROUVER": "#7C2D12",
                        "BLOCAGE MACHINE": "#4C1D95",
                        "ECHECS E2E": "#78350F"}.get(statut, "#7F1D1D")
     titre_message = {"EN COURS": "En ce moment", "SUCCES": "Resultat"}.get(statut, "A faire")
@@ -1534,7 +1553,7 @@ def relance_pour(id_run, resultat):
     premier = _etape_proposee(choix, resultat)
     etape = _etape_du_choix(premier)
     occupe = run_en_cours() or bool(resultat and resultat.get("_en_cours"))
-    visible = not run_archive(resultat)
+    visible = not run_archive(resultat) and statut_du_run(resultat) != "A APPROUVER"
     return (gr.update(choices=choix, value=premier, visible=visible),
             gr.update(value=f"Relancer à partir de « {etape} »", interactive=not occupe, visible=visible))
 
@@ -1557,6 +1576,10 @@ def panneau_du_run(id_run, resultat) -> str:
     if statut == "EN COURS":
         return _encadre("Run en cours.", "Suivez-le dans l'onglet « Run en cours ».",
                         "#FFF7ED", "#FDBA74", "#7C2D12")
+    if statut == "A APPROUVER" and not run_archive(resultat):
+        return _encadre("En attente de ton approbation.",
+                        "Clique sur « Relire dans Run en cours » : le Product Owner t'y pose ses "
+                        "questions, et tu approuves en un clic.", "#FFF7ED", "#FDBA74", "#7C2D12")
     if run_archive(resultat):
         commande = f"cd archives/{id_run} ; docker compose -p {id_run} up -d"
         titres_fin = {"SUCCES": "Run réussi, archivé.",
@@ -1706,7 +1729,8 @@ def _etat_pour_le_suivi(resultat):
 
 COULEURS_FILE = {EN_ATTENTE: ("#F1F5F9", "#475569"), EN_COURS: ("#FFF7ED", "#C2410C"),
                  TERMINE: ("#ECFDF5", "#047857"), ECHEC: ("#FEF2F2", "#B91C1C"),
-                 ARRETE_MACHINE: ("#FEF2F2", "#B91C1C"), REMIS: ("#F1F5F9", "#6B7280")}
+                 ARRETE_MACHINE: ("#FEF2F2", "#B91C1C"), REMIS: ("#F1F5F9", "#6B7280"),
+                 A_APPROUVER: ("#FFF7ED", "#C2410C")}
 
 
 def vue_file() -> str:
@@ -1914,19 +1938,93 @@ def preparer_ajout_file(titre, description, utilisateurs, fonctionnalites, struc
     yield from _preparer("file", titre, description, utilisateurs, fonctionnalites, structure, scenario_rempli)
 
 
-def lancer_si_pret(besoin_pret, sections_choisies):
+def lancer_si_pret(besoin_pret, sections_choisies, relire=False):
     """Seconde moitie de « Lancer » : demarre le run si l'analyse l'a accepte."""
     if not besoin_pret:
         yield tuple(gr.update() for _ in range(6))
         return
-    yield from _lancer(BesoinUtilisateur(**besoin_pret), sections_choisies)
+    yield from _lancer(BesoinUtilisateur(**dict(besoin_pret, relire_user_stories=bool(relire))), sections_choisies)
 
 
-def ajouter_si_pret(besoin_pret):
+def ajouter_si_pret(besoin_pret, relire=False):
     """Seconde moitie de « Ajouter a la file ». Sorties : message, vue de la file."""
     if not besoin_pret:
         return "", vue_file()
-    return _ajouter_besoin(BesoinUtilisateur(**besoin_pret))
+    return _ajouter_besoin(BesoinUtilisateur(**dict(besoin_pret, relire_user_stories=bool(relire))))
+
+
+MAX_QUESTIONS = 5
+
+
+def _en_attente(resultat) -> bool:
+    return bool(resultat) and statut_du_run(resultat) == "A APPROUVER" and not run_archive(resultat)
+
+
+def approbation_pour(texte_id):
+    """« Runs existants » : bouton « Relire dans Run en cours », seulement pour un run qui
+    attend la relecture de ses user stories (et dont output/ est toujours le sien)."""
+    id_run = (texte_id or "").strip()
+    return gr.update(visible=_en_attente(etat_du_run(id_run) if id_run else {}) and not run_en_cours())
+
+
+def ouvrir_relecture(id_run):
+    """Clic sur « Relire dans Run en cours » : ce run s'affiche dans « Run en cours »."""
+    id_run = (id_run or "").strip()
+    return (etat_du_run(id_run) if id_run else gr.update()), gr.Tabs(selected="en_cours")
+
+
+def questions_pour(resultat):
+    """« Run en cours » : les questions du Product Owner (un choix par question) et le
+    bouton pour approuver. Sorties : bloc, texte, MAX_QUESTIONS choix, bouton."""
+    if not _en_attente(resultat):
+        return (gr.update(visible=False), "", *(gr.update(visible=False) for _ in range(MAX_QUESTIONS)),
+                gr.update())
+    questions = (getattr(resultat.get("user_stories"), "questions", None) or [])[:MAX_QUESTIONS]
+    choix = []
+    for q in questions:
+        retenu = q.options[q.choix] if 0 <= q.choix < len(q.options) else None
+        etiquette = f"{', '.join(q.user_stories)} · {q.question}" if q.user_stories else q.question
+        choix.append(gr.update(visible=True, choices=q.options, value=retenu, label=etiquette))
+    choix += [gr.update(visible=False) for _ in range(MAX_QUESTIONS - len(questions))]
+    if questions:
+        texte = (f"**Le Product Owner te pose {len(questions)} question(s).** Il a fait ces choix seul, "
+                 "parce que ta demande ne les précisait pas. L'option cochée est celle qu'il a appliquée : "
+                 "change-la si besoin, puis valide.")
+        bouton = "Valider mes réponses et continuer"
+    else:
+        texte = ("**Aucune question : les user stories suivent ta demande.** Relis-les dans la carte "
+                 "« Product Owner », puis continue.")
+        bouton = "Approuver et continuer"
+    return gr.update(visible=True), texte, *choix, gr.update(value=bouton)
+
+
+def precisions_depuis_reponses(questions, reponses) -> str:
+    """Les reponses qui changent le choix du Product Owner, en une consigne pour lui."""
+    lignes = []
+    for q, reponse in zip(questions, reponses):
+        if reponse and 0 <= q.choix < len(q.options) and reponse != q.options[q.choix]:
+            stories = f" ({', '.join(q.user_stories)})" if q.user_stories else ""
+            lignes.append(f"- {q.question}{stories} : {reponse}")
+    if not lignes:
+        return ""
+    return ("decisions de l'utilisateur, a appliquer en ne changeant que les user stories concernees :\n"
+            + "\n".join(lignes))
+
+
+def valider_reponses(resultat, sections_choisies, *reponses):
+    """« Valider mes réponses et continuer » : si une réponse change un choix, le Product
+    Owner refait les user stories avec ces décisions (puis le run s'arrête de nouveau pour
+    relire) ; sinon le run reprend à l'Architect."""
+    id_run = (resultat or {}).get("id_run", "")
+    questions = (getattr((resultat or {}).get("user_stories"), "questions", None) or [])[:MAX_QUESTIONS]
+    precisions = precisions_depuis_reponses(questions, reponses)
+    try:
+        preparer_approbation(id_run, precisions)
+    except RepriseImpossible as e:
+        yield f"⚠️ Approbation impossible : {e}", gr.update(), gr.update(), *_boutons(True), id_run
+        return
+    _DEPART_DU_RUN[id_run] = "po" if precisions else "architect"
+    yield from reprendre_pipeline(id_run, sections_choisies)
 
 
 def choisir_scenario(numero, analyse_dict):
@@ -2048,6 +2146,10 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
             utilisateurs = gr.Textbox(label="Utilisateurs cibles", placeholder="Ex: Etudiants, particuliers...")
             fonctionnalites = gr.Textbox(label="Fonctionnalites cles (separees par virgules)", placeholder="login, creer tache, marquer terminee")
             structure = gr.Textbox(label="Organisation de l'interface", lines=2, placeholder="Ex: pages/sections souhaitees, organisation generale (optionnel)")
+            relire_stories = gr.Checkbox(
+                value=True, label="Relire les user stories avant de continuer",
+                info="Cochée : le run s'arrête après le Product Owner et attend ton approbation avant "
+                     "l'Architect (aucun code n'est écrit avant). Décochée : le run va jusqu'au bout.")
             with gr.Row():
                 bouton_lancer = gr.Button("Lancer le pipeline", variant="primary")
                 bouton_ajouter_file = gr.Button("Ajouter a la file d'attente")
@@ -2061,6 +2163,10 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
         with gr.Tab("Run en cours", id="en_cours") as onglet_en_cours:
             alerte = gr.HTML()
             suivi = gr.HTML(vue_run(None))
+            with gr.Column(visible=False, elem_classes="carte") as bloc_questions:
+                texte_questions = gr.Markdown()
+                choix_questions = [gr.Radio(choices=[], visible=False) for _ in range(MAX_QUESTIONS)]
+                bouton_valider_reponses = gr.Button("Valider mes réponses et continuer", variant="primary")
             bloc_file = gr.HTML(vue_file())
             with gr.Row():
                 bouton_reprendre_file = gr.Button("Reprendre la file", size="sm")
@@ -2094,6 +2200,8 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                         id_affiche = gr.Textbox(label="ID du run choisi", interactive=False, buttons=["copy"],
                                                 placeholder="Aucun run choisi")
                         panneau_run = gr.HTML()
+                        bouton_relire = gr.Button("Relire dans « Run en cours »", variant="primary",
+                                                  visible=False)
                         etape_relance = gr.Dropdown(
                             choices=list(ETAPES_REJOUABLES), value=list(ETAPES_REJOUABLES)[0],
                             label="Relancer à partir de (les étapes d'avant ne sont ni refaites ni repayées)",
@@ -2144,7 +2252,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     bouton_lancer.click(
         fn=preparer_lancement, inputs=[*champs_formulaire, scenario_rempli], outputs=sorties_analyse,
     ).then(
-        fn=lancer_si_pret, inputs=[besoin_pret, sections_choisies], outputs=sorties_run,
+        fn=lancer_si_pret, inputs=[besoin_pret, sections_choisies, relire_stories], outputs=sorties_run,
         concurrency_limit=None,
     )
     for numero, bouton in enumerate(boutons_scenario):
@@ -2180,7 +2288,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     # File d'attente
     bouton_ajouter_file.click(
         fn=preparer_ajout_file, inputs=[*champs_formulaire, scenario_rempli], outputs=sorties_analyse,
-    ).then(fn=ajouter_si_pret, inputs=besoin_pret, outputs=[message_file, bloc_file])
+    ).then(fn=ajouter_si_pret, inputs=[besoin_pret, relire_stories], outputs=[message_file, bloc_file])
     bouton_reprendre_file.click(fn=reprendre_la_file, outputs=bloc_file)
     bouton_pause_file.click(fn=mettre_la_file_en_pause, outputs=bloc_file)
     bouton_vider_file.click(fn=vider_la_file, outputs=bloc_file)
@@ -2198,6 +2306,13 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     bouton_nouveau_projet.click(fn=preremplir_depuis_run, inputs=[id_run],
                                 outputs=[*champs_formulaire, onglets])
     etape_relance.change(fn=libelle_relancer, inputs=etape_relance, outputs=bouton_relancer)
+    # Relecture des user stories (remarque 1) : les questions du Product Owner, dans « Run en cours »
+    id_affiche.change(fn=approbation_pour, inputs=id_affiche, outputs=bouton_relire)
+    bouton_relire.click(fn=ouvrir_relecture, inputs=id_run, outputs=[resultat_state, onglets])
+    resultat_state.change(fn=questions_pour, inputs=resultat_state,
+                          outputs=[bloc_questions, texte_questions, *choix_questions, bouton_valider_reponses])
+    bouton_valider_reponses.click(fn=valider_reponses, inputs=[resultat_state, sections_choisies, *choix_questions],
+                                  outputs=sorties_run, concurrency_limit=None)
 
 
 def identifiants_formulaire() -> tuple[str, str] | None:

@@ -26,11 +26,12 @@ from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline_en_direct, reprendre_pipeline_en_direct, point_de_reprise, RepriseImpossible,
     rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES,
     historique_runs, etat_du_run, FICHIER_ID_RUN, etapes_non_effectuees, DOSSIER_ARCHIVES,
-    preparer_approbation,
+    preparer_approbation, demander_arret, annuler_arret, arret_demande, versions_du_code, restaurer_version,
 )
+from src.agent_orchestrateur.instantanes import resume as resume_version, version_du_checkpoint
 from src.agent_orchestrateur.file_attente import (
     FileAttente, ProjetDejaDansLaFile, meme_projet, chemin_par_defaut, conseil, EN_ATTENTE, EN_COURS, TERMINE, ECHEC, ARRETE_MACHINE, REMIS,
-    A_APPROUVER,
+    A_APPROUVER, ARRETE_MAIN,
 )
 
 logger = configurer_logging()
@@ -186,6 +187,9 @@ def _section_qa_frontend(resultat) -> str:
     )
     if not rapport_fe.succes:
         texte += "   Erreurs :\n" + "\n".join(f"     - {e}" for e in rapport_fe.erreurs) + "\n"
+    avertissements = getattr(rapport_fe, "avertissements", None) or []
+    if avertissements:
+        texte += "   Avertissements (ne bloquent pas) :\n" + "\n".join(f"     - {a}" for a in avertissements) + "\n"
     return texte
 
 
@@ -284,7 +288,14 @@ LIBELLES_NOEUDS = {
     "correction_e2e": "Correction apres les tests E2E",
     "echec": "Arret du pipeline",
     "approbation": "Relecture des user stories",
+    "arret": "Arret demande",
 }
+
+
+def _libelle_etape(noeud) -> str:
+    """Nom court d'une etape (noeud du graphe), comme dans « Relancer a partir de »."""
+    return next((libelle for libelle, n in ETAPES_REJOUABLES.items() if n == noeud),
+                LIBELLES_NOEUDS.get(noeud, noeud or "?"))
 
 
 def _ligne_titre(resultat) -> str:
@@ -292,6 +303,10 @@ def _ligne_titre(resultat) -> str:
         return ("⏸ A APPROUVER — réponds aux questions du Product Owner dans « Run en cours », "
                 "puis approuve les user stories")
     noeud_en_cours = resultat.get("_en_cours")
+    if not noeud_en_cours and not resultat.get("erreur") and (resultat.get("_arrete") or resultat.get("_interrompu")):
+        quand = (f"arrete a ta demande apres « {_libelle_etape(resultat['_arrete'])} »" if resultat.get("_arrete")
+                 else f"arrete avant « {_libelle_etape(resultat.get('_interrompu'))} »")
+        return f"⏸ INTERROMPU — {quand} : relance-le « La ou il s'est arrete » (onglet « Runs existants »)"
     if noeud_en_cours and resultat.get("erreur"):
         return f"⏳ ARRET EN COURS — plantage de : {LIBELLES_NOEUDS.get(noeud_en_cours, noeud_en_cours)}"
     if noeud_en_cours:
@@ -653,6 +668,12 @@ def etats_des_etapes(resultat) -> list[tuple[str, str, str]]:
         elif en_cours and not plantage and not actif_trouve:
             etat, actif_trouve = "en_cours", True
         etapes.append((libelle, etat, detail))
+    if not en_cours and not plantage and (resultat.get("_arrete") or resultat.get("_interrompu")):
+        # Run arrete : la premiere etape pas encore faite est marquee « arret ici »
+        for i, (libelle, etat, detail) in enumerate(etapes):
+            if etat == "attente":
+                etapes[i] = (libelle, "attention", "arrêt ici")
+                break
     return etapes
 
 
@@ -991,6 +1012,8 @@ def statut_du_run(resultat) -> str:
         return "A PRECISER"
     if resultat.get("erreur"):
         return "PLANTAGE"
+    if resultat.get("_arrete") or resultat.get("_interrompu"):
+        return "INTERROMPU"  # arret demande, ou application fermee pendant le run
     if resultat.get("succes"):
         if etapes_non_effectuees(resultat):
             return "VALIDATION INCOMPLETE"
@@ -1010,6 +1033,18 @@ def message_en_ce_moment(resultat) -> str:
     statut = statut_du_run(resultat)
     if statut == "SUCCES":
         return "Termine : l'application est prete dans output/ (backend, frontend, Docker et plan de test)."
+    if statut == "INTERROMPU":
+        suivante = _libelle_etape(resultat.get("_interrompu"))
+        if run_archive(resultat):
+            return ("Ce run a été arrêté, puis un run plus récent a remplacé output/ : il ne peut plus être "
+                    "repris. « Relancer comme nouveau projet » (onglet « Runs existants ») le refait.")
+        if resultat.get("_arrete"):
+            return (f"Arrêté à ta demande après « {_libelle_etape(resultat['_arrete'])} » : rien de ce qui est fait "
+                    "n'est perdu. Corrige ce que tu veux (règles d'un agent, clé, machine), puis, dans « Runs "
+                    f"existants », « Relancer à partir de : La ou il s'est arrete ({suivante}) ».")
+        return (f"Le run s'est arrêté avant « {suivante} » (arrêt demandé, ou application fermée pendant le run). "
+                f"Dans « Runs existants », « Relancer à partir de : La ou il s'est arrete ({suivante}) » le reprend "
+                "sans refaire les étapes déjà faites.")
     if statut == "A APPROUVER":
         stories = getattr(resultat.get("user_stories"), "user_stories", None) or []
         questions = getattr(resultat.get("user_stories"), "questions", None) or []
@@ -1060,7 +1095,8 @@ def message_en_ce_moment(resultat) -> str:
         return "Le run s'est arrete."
     for libelle, etat, detail in etats:
         if etat == "en_cours":
-            fin = " Tu peux fermer la page : le run continue."
+            fin = (" Arrêt demandé : le run s'arrêtera à la fin de cette étape." if arret_demande(resultat.get("id_run"))
+                   else " Tu peux fermer la page : le run continue.")
             if detail.startswith("correction"):
                 tentative = detail.split("tentative ")[-1]
                 return (f"{libelle} : des erreurs ont ete trouvees, {CORRECTEURS.get(libelle, 'correction en cours')}"
@@ -1103,7 +1139,10 @@ def _resume_etape(libelle, resultat) -> str:
             return f"{len(resultat['sortie_frontend'].fichiers_generes)} fichiers générés"
         if libelle == "QA Frontend":
             r = resultat["rapport_frontend"]
-            return f"{len(r.fichiers_verifies)} fichiers vérifiés" + (f" · {len(r.erreurs)} erreur(s)" if r.erreurs else "")
+            avertissements = getattr(r, "avertissements", None) or []
+            return ("Contrôle statique · " + f"{len(r.fichiers_verifies)} fichiers vérifiés"
+                    + (f" · {len(r.erreurs)} erreur(s)" if r.erreurs else "")
+                    + (f" · {len(avertissements)} avertissement(s)" if avertissements else ""))
         if libelle == "Dockerization":
             return f"{len(resultat['rapport_dockerisation'].fichiers_generes)} fichiers (Dockerfile, docker-compose…)"
         if libelle == "Validation Docker":
@@ -1175,6 +1214,8 @@ def _cartes(resultat, en_cours) -> str:
             ligne = (_resume_etape(libelle, resultat) + " · " if detail.startswith("correction") else "") + (detail or "en cours…")
         elif etat == "ko":
             ligne = f"plantage : {resultat.get('erreur', '')}" if detail == "plantage" else (_resume_etape(libelle, resultat) + f" · {detail}")
+        elif etat == "attention" and detail == "arrêt ici":
+            ligne = "⏸ le run s'est arrêté ici : cette étape n'a pas démarré"
         elif etat == "attention":
             ligne = _resume_etape(libelle, resultat)
         else:
@@ -1363,6 +1404,13 @@ def _blocs_par_etape(resultat) -> list[tuple[str, str, int, str]]:
                       f'couverture du code {qa.couverture_pct:.1f} %.</div>'))
     _fichiers("Frontend", "Fichiers générés", getattr(resultat.get("sortie_frontend"), "fichiers_generes", None))
     _fichiers("QA Frontend", "Fichiers vérifiés", getattr(resultat.get("rapport_frontend"), "fichiers_verifies", None))
+    avertissements_front = getattr(resultat.get("rapport_frontend"), "avertissements", None) or []
+    if avertissements_front:
+        items = "".join(f"<li>{_e(a)}</li>" for a in avertissements_front[:10])
+        blocs.append(("QA Frontend", "Avertissements (ne bloquent pas le run)", len(avertissements_front),
+                      '<div style="font-size:13px;color:#78350F;margin-bottom:4px">Signalés seulement : ils '
+                      "annoncent souvent un échec aux Tests E2E (ex : route d'API appelée mais absente du "
+                      f'backend).</div><ul style="margin:0 0 0 18px;font-size:13px;color:#78350F">{items}</ul>'))
     _fichiers("Dockerization", "Fichiers Docker", getattr(resultat.get("rapport_dockerisation"), "fichiers_generes", None))
     validation = resultat.get("rapport_validation_docker")
     if validation is not None and validation.etapes:
@@ -1440,11 +1488,11 @@ def vue_run(resultat, avec_chrono=False) -> str:
     chrono = chrono_du_run(resultat) if avec_chrono else ""
     en_cours = statut == "EN COURS"
     fond_message = {"EN COURS": "#FFEDD5", "SUCCES": "#DCFCE7", "VALIDATION INCOMPLETE": "#FEF3C7",
-                    "A APPROUVER": "#FFEDD5",
+                    "A APPROUVER": "#FFEDD5", "INTERROMPU": "#FFEDD5",
                     "BLOCAGE MACHINE": "#EDE9FE",
                     "ECHECS E2E": "#FEF3C7"}.get(statut, "#FEE2E2")
     couleur_message = {"EN COURS": "#7C2D12", "SUCCES": "#14532D", "VALIDATION INCOMPLETE": "#78350F",
-                       "A APPROUVER": "#7C2D12",
+                       "A APPROUVER": "#7C2D12", "INTERROMPU": "#7C2D12",
                        "BLOCAGE MACHINE": "#4C1D95",
                        "ECHECS E2E": "#78350F"}.get(statut, "#7F1D1D")
     titre_message = {"EN COURS": "En ce moment", "SUCCES": "Resultat"}.get(statut, "A faire")
@@ -1730,7 +1778,7 @@ def _etat_pour_le_suivi(resultat):
 COULEURS_FILE = {EN_ATTENTE: ("#F1F5F9", "#475569"), EN_COURS: ("#FFF7ED", "#C2410C"),
                  TERMINE: ("#ECFDF5", "#047857"), ECHEC: ("#FEF2F2", "#B91C1C"),
                  ARRETE_MACHINE: ("#FEF2F2", "#B91C1C"), REMIS: ("#F1F5F9", "#6B7280"),
-                 A_APPROUVER: ("#FFF7ED", "#C2410C")}
+                 A_APPROUVER: ("#FFF7ED", "#C2410C"), ARRETE_MAIN: ("#FFF7ED", "#C2410C")}
 
 
 def vue_file() -> str:
@@ -2099,15 +2147,198 @@ def remettre_dans_la_file(choix, choix_affiches):
     return rafraichir_file(None)
 
 
+# --- Arreter un run apres l'etape en cours ---
+
+def bouton_arret():
+    """Le bouton d'arret, visible pendant un run (des que son ID est connu)."""
+    run = _run_actif
+    if not run_en_cours() or not run.id_run:
+        return gr.update(visible=False)
+    if arret_demande(run.id_run):
+        return gr.update(visible=True, variant="secondary",
+                         value="Arrêt demandé — cliquer pour l'annuler (le run s'arrêtera à la fin de l'étape en cours)")
+    return gr.update(visible=True, variant="stop", value="Arrêter après l'étape en cours")
+
+
+def basculer_arret(resultat):
+    """Clic : demande l'arret du run qui tourne, ou annule la demande.
+    Sorties : bouton, suivi."""
+    run = _run_actif
+    if run_en_cours() and run.id_run:
+        (annuler_arret if arret_demande(run.id_run) else demander_arret)(run.id_run)
+        return bouton_arret(), vue_run(_etat_pour_le_suivi(resultat), avec_chrono=True)
+    return bouton_arret(), gr.update()
+
+
+# --- Relance annoncee et confirmee ---
+# Etapes qui appellent un agent IA (Claude) ; les autres sont des controles sans IA
+ETAPES_IA = ("Product Owner", "Architect", "Test Agent", "Developer", "Frontend", "Dockerization", "Agent E2E")
+
+
+def _etapes_refaites(choix) -> list[str]:
+    etapes = list(ETAPES_REJOUABLES)
+    return etapes[etapes.index(choix):] if choix in etapes else []
+
+
+def _code_avant_relance(id_run, choix) -> str:
+    try:
+        sauvegarde = point_de_rejeu(id_run, ETAPES_REJOUABLES[choix])
+    except RepriseImpossible as e:
+        return f"Relance impossible : {e}"
+    version = version_du_checkpoint(id_run, sauvegarde.config["configurable"].get("checkpoint_id"))
+    if version:
+        return (f"Le code de output/ est d'abord remis tel qu'avant « {choix} » (version n° {version['n']}) ; "
+                "le code actuel est gardé comme version.")
+    if choix == "Product Owner":
+        return "Le code actuel de output/ est gardé : les agents le réécrivent."
+    return ("Aucune version du code n'est enregistrée avant cette étape (run lancé avant cette mise à jour) : "
+            "le code actuel de output/ est gardé, et les agents écrivent par-dessus.")
+
+
+def annonce_relance(id_run, choix) -> str:
+    """Sous « Relancer a partir de » : ce qui sera refait (et paye), ce qui est garde,
+    et ce que devient le code. En rouge si tout le run est refait."""
+    id_run = (id_run or "").strip()
+    if not id_run or not choix or _est_le_run_qui_tourne(id_run):
+        return ""
+    resultat = etat_du_run(id_run)
+    if not resultat or run_archive(resultat) or statut_du_run(resultat) == "A APPROUVER":
+        return ""
+    if choix.startswith(REPRISE):
+        titre, lignes, puces = "Reprise : rien n'est refait.", [
+            f"Le run continue à « {_etape_du_choix(choix)} ».",
+            "Les étapes déjà faites et le code de output/ sont gardés tels quels."], []
+        fond, bord, couleur = "#F0FDF4", "#86EFAC", "#14532D"
+    else:
+        refaites = _etapes_refaites(choix)
+        if not refaites:
+            return ""
+        gardees = list(ETAPES_REJOUABLES)[:len(ETAPES_REJOUABLES) - len(refaites)]
+        n_ia = sum(1 for e in refaites if e in ETAPES_IA)
+        lignes = [f"{len(refaites)} étape(s) refaite(s), dont {n_ia} appel(s) aux agents IA (Claude), "
+                  "sans compter les corrections éventuelles.",
+                  (f"Gardées, ni refaites ni repayées : {', '.join(gardees)}." if gardees
+                   else "Aucune étape n'est gardée : c'est un run complet, comme un nouveau projet."),
+                  _code_avant_relance(id_run, choix)]
+        puces = [_puce(e, *(("#FED7AA", "#7C2D12") if e in ETAPES_IA else ("#FFFFFF", "#4B5563")), 12)
+                 for e in refaites]
+        if gardees:
+            titre, fond, bord, couleur = "Ce qui va être refait :", "#FFF7ED", "#FDBA74", "#7C2D12"
+        else:
+            titre, fond, bord, couleur = "⚠ Tout le run est refait.", "#FEF2F2", "#F87171", "#7F1D1D"
+    liste = "".join(f"<li>{_e(l)}</li>" for l in lignes)
+    bloc_puces = (f'<div style="display:flex;flex-wrap:wrap;gap:4px;margin:6px 0">{" ".join(puces)}</div>'
+                  '<div style="font-size:12.5px">En orange : les étapes qui appellent un agent IA.</div>'
+                  if puces else "")
+    return (f'<div style="border:1.5px solid {bord};background:{fond};color:{couleur};border-radius:10px;'
+            f'padding:10px 14px;font-size:14px;line-height:1.5"><strong>{_e(titre)}</strong>{bloc_puces}'
+            f'<ul style="margin:4px 0 0 18px;padding:0">{liste}</ul></div>')
+
+
+def preparer_relance(id_run, choix):
+    """Premier clic sur « Relancer » : rien ne part, la confirmation s'affiche.
+    Sorties : ligne de confirmation, bouton « Confirmer »."""
+    if not (id_run or "").strip() or not choix:
+        return gr.update(visible=False), gr.update()
+    if choix.startswith(REPRISE):
+        return gr.update(visible=True), gr.update(value="Confirmer la reprise", variant="primary")
+    n = len(_etapes_refaites(choix))
+    return (gr.update(visible=True),
+            gr.update(value=f"Confirmer : refaire {n} étape(s)", variant="stop" if choix == "Product Owner" else "primary"))
+
+
+def desarmer_relance():
+    """Annuler, ou changement d'etape ou de run : la confirmation disparait."""
+    return gr.update(visible=False)
+
+
+def info_remettre() -> str:
+    return ("Crée un nouveau run depuis le début, avec le même formulaire : toutes les étapes sont refaites. "
+            "Pour garder les étapes déjà faites, utilise plutôt « Relancer à partir de : La ou il s'est arrete » "
+            "dans « Runs existants ».")
+
+
+# --- Versions du code ---
+
+def _libelle_version(v) -> str:
+    nom = v.get("libelle") if str(v.get("etape", "")).startswith("avant_") else f"après {_libelle_etape(v.get('etape'))}"
+    return f"n° {v['n']} · {nom} · {str(v.get('heure', ''))[11:16]} · {resume_version(v)}"
+
+
+def versions_pour(texte_id):
+    """« Runs existants » : les versions du code du run choisi (cachees si le run est
+    archive ou si un run tourne). Sorties : bloc, liste, confirmation, message."""
+    id_run = (texte_id or "").strip()
+    versions = versions_du_code(id_run) if id_run else []
+    resultat = etat_du_run(id_run) if versions else {}
+    visible = bool(versions) and not run_archive(resultat) and not run_en_cours()
+    choix = [_libelle_version(v) for v in versions]
+    return (gr.update(visible=visible), gr.update(choices=choix, value=choix[0] if choix else None),
+            gr.update(visible=False), "")
+
+
+def preparer_restauration(choix):
+    """« Restaurer cette version » : demande confirmation. Sorties : confirmation, texte."""
+    if not choix:
+        return gr.update(visible=False), ""
+    numero, nom = choix.split(" · ")[:2]
+    return (gr.update(visible=True),
+            f"**Restaurer la version {numero} ({nom}) ?** Les fichiers de output/ redeviennent ceux de cette "
+            "version. Le code actuel est d'abord gardé comme nouvelle version : tu peux revenir en arrière. "
+            "Le fichier .env n'est jamais touché, aucun agent n'est relancé, le statut du run ne change pas.")
+
+
+def confirmer_restauration(texte_id, choix):
+    """Remet output/ a la version choisie. Sorties : liste, confirmation, message."""
+    id_run = (texte_id or "").strip()
+    numero = re.match(r"n° (\d+)", choix or "")
+    if run_en_cours():
+        message = _encadre("Restauration refusée.", "Un run tourne : il écrit dans output/. Attends sa fin.",
+                           "#FFFBEB", "#FCD34D", "#78350F")
+        return gr.update(), gr.update(visible=False), message
+    if not id_run or not numero:
+        return gr.update(), gr.update(visible=False), ""
+    try:
+        resultat = restaurer_version(id_run, int(numero.group(1)))
+    except (RepriseImpossible, ValueError) as e:
+        return gr.update(), gr.update(visible=False), _encadre("Restauration impossible.", str(e),
+                                                              "#FEF2F2", "#FCA5A5", "#7F1D1D")
+    message = _encadre("✓ Code restauré.",
+                       f"output/ est revenu à la version {choix.split(' · ')[0]} ({resultat['reecrits']} fichier(s) "
+                       f"réécrit(s), {resultat['effaces']} effacé(s)). Le code d'avant est gardé en "
+                       f"n° {resultat['gardee']}.", "#ECFDF5", "#6EE7B7", "#065F46")
+    choix_maj = [_libelle_version(v) for v in versions_du_code(id_run)]
+    return gr.update(choices=choix_maj, value=choix_maj[0] if choix_maj else None), gr.update(visible=False), message
+
+
+def panneau_pour(texte_id) -> str:
+    """Panneau « que faire » du run choisi, recalcule depuis son dernier etat sauvegarde."""
+    id_run = (texte_id or "").strip()
+    if not id_run:
+        return ""
+    resultat = etat_du_run(id_run)
+    if _est_le_run_qui_tourne(id_run):
+        resultat = dict(resultat, _en_cours="en_cours")
+    return panneau_du_run(id_run, resultat)
+
+
+def actions_du_run_choisi(texte_id, choix, avec_desarmer=False):
+    """Apres un choix de run ou la fin d'un run : annonce, versions, panneau et bouton
+    « Relire » a jour, meme si le run choisi n'a pas change (ex : approuve, puis arrete)."""
+    debut = (annonce_relance(texte_id, choix),) + ((desarmer_relance(),) if avec_desarmer else ())
+    return (*debut, *versions_pour(texte_id), panneau_pour(texte_id), approbation_pour(texte_id))
+
+
 def vue_suivi(resultat):
     return vue_run(_etat_pour_le_suivi(resultat), avec_chrono=True)
 
 
 def rafraichir_suivi(resultat):
-    """Toutes les 5 s : le chronometre et le point orange de l'onglet."""
+    """Toutes les 5 s : le chronometre, le point orange de l'onglet et le bouton d'arret."""
     if run_en_cours():
-        return vue_run(_etat_pour_le_suivi(resultat), avec_chrono=True), gr.update(label="Run en cours ●")
-    return gr.update(), gr.update(label="Run en cours")
+        return (vue_run(_etat_pour_le_suivi(resultat), avec_chrono=True), gr.update(label="Run en cours ●"),
+                bouton_arret())
+    return gr.update(), gr.update(label="Run en cours"), bouton_arret()
 
 
 def apres_changement_du_run(resultat, filtre="Tous", recherche=""):
@@ -2162,6 +2393,10 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
 
         with gr.Tab("Run en cours", id="en_cours") as onglet_en_cours:
             alerte = gr.HTML()
+            with gr.Row():
+                # Visible pendant un run : l'etape en cours se termine, la suivante ne demarre pas
+                bouton_arreter = gr.Button("Arrêter après l'étape en cours", variant="stop", size="sm",
+                                           visible=False, scale=0, min_width=320)
             suivi = gr.HTML(vue_run(None))
             with gr.Column(visible=False, elem_classes="carte") as bloc_questions:
                 texte_questions = gr.Markdown()
@@ -2174,6 +2409,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                 bouton_vider_file = gr.Button("Vider la file", size="sm")
             with gr.Row(equal_height=True):
                 liste_echecs = gr.Dropdown(choices=choix_des_echecs(), label="Projet en echec", scale=3,
+                                           info=info_remettre(),
                                            value=(choix_des_echecs() or [None])[0], interactive=bool(choix_des_echecs()))
                 bouton_remettre = gr.Button("Remettre dans la file", size="sm", scale=1)
             echecs_affiches = gr.State(choix_des_echecs())
@@ -2206,9 +2442,26 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                             choices=list(ETAPES_REJOUABLES), value=list(ETAPES_REJOUABLES)[0],
                             label="Relancer à partir de (les étapes d'avant ne sont ni refaites ni repayées)",
                         )
+                        annonce = gr.HTML()
                         bouton_relancer = gr.Button(TEXTE_AUCUN_RUN_CHOISI, variant="primary", interactive=False)
+                        with gr.Row(visible=False) as ligne_confirmer_relance:
+                            bouton_confirmer_relance = gr.Button("Confirmer", variant="primary")
+                            bouton_annuler_relance = gr.Button("Annuler")
                         bouton_nouveau_projet = gr.Button("Relancer comme nouveau projet (formulaire prérempli)",
                                                           visible=False)
+                    with gr.Accordion("Versions du code", open=False, visible=False,
+                                      elem_classes="carte") as bloc_versions:
+                        gr.Markdown("Une version de output/ est enregistrée après chaque étape. Restaurer remet "
+                                    "seulement les fichiers ; aucun agent n'est relancé.")
+                        liste_versions = gr.Dropdown(choices=[], label="Version (la plus récente en premier)")
+                        bouton_restaurer = gr.Button("Restaurer cette version", size="sm")
+                        with gr.Column(visible=False) as confirmation_restauration:
+                            texte_restauration = gr.Markdown()
+                            with gr.Row():
+                                bouton_confirmer_restauration = gr.Button("Confirmer la restauration",
+                                                                          variant="primary", size="sm")
+                                bouton_annuler_restauration = gr.Button("Annuler", size="sm")
+                        message_versions = gr.HTML()
                     with gr.Column(elem_classes="carte"):
                         gr.Markdown("**Télécharger** · Documents")
                         with gr.Row():
@@ -2261,13 +2514,19 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                               *boutons_scenario, bouton_aucun])
     bouton_aucun.click(fn=aucun_scenario, inputs=analyse_state,
                        outputs=[panneau_analyse, scenario_rempli, *boutons_scenario, bouton_aucun])
-    bouton_relancer.click(
+    # « Relancer » ne part qu'apres confirmation : le premier clic
+    # affiche « Confirmer / Annuler » sous l'annonce de ce qui sera refait
+    bouton_relancer.click(fn=preparer_relance, inputs=[id_run, etape_relance],
+                          outputs=[ligne_confirmer_relance, bouton_confirmer_relance])
+    bouton_confirmer_relance.click(
         fn=relancer_pipeline,
         js=JS_ALLER_AU_RUN_EN_COURS,  # ouvre l'onglet « Run en cours »
         inputs=[id_run, etape_relance, sections_choisies],
         outputs=sorties_run,
         concurrency_limit=None,
     )
+    bouton_confirmer_relance.click(fn=desarmer_relance, outputs=ligne_confirmer_relance)
+    bouton_annuler_relance.click(fn=desarmer_relance, outputs=ligne_confirmer_relance)
     demo.load(
         fn=suivre_run_actif,
         inputs=[sections_choisies],
@@ -2280,10 +2539,15 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     # Le suivi (onglet « Run en cours ») et l'historique suivent le run
     resultat_state.change(fn=vue_suivi, inputs=resultat_state, outputs=suivi)
     resultat_state.change(fn=apres_changement_du_run, inputs=[resultat_state, filtre_runs, recherche_runs],
-                          outputs=[table_runs, ids_runs, etape_relance, bouton_relancer, id_affiche, vue_choisie])
+                          outputs=[table_runs, ids_runs, etape_relance, bouton_relancer, id_affiche, vue_choisie]
+                          ).then(fn=actions_du_run_choisi, inputs=[id_affiche, etape_relance],
+                                 outputs=[annonce, bloc_versions, liste_versions, confirmation_restauration, message_versions,
+                                          panneau_run, bouton_relire])
     resultat_texte.change(fn=alerte_depuis_texte, inputs=resultat_texte, outputs=alerte)
     minuteur = gr.Timer(5)
-    minuteur.tick(fn=rafraichir_suivi, inputs=resultat_state, outputs=[suivi, onglet_en_cours])
+    minuteur.tick(fn=rafraichir_suivi, inputs=resultat_state, outputs=[suivi, onglet_en_cours, bouton_arreter])
+    bouton_arreter.click(fn=basculer_arret, inputs=resultat_state, outputs=[bouton_arreter, suivi])
+    resultat_state.change(fn=bouton_arret, outputs=bouton_arreter)  # cache des la fin du run
     minuteur.tick(fn=rafraichir_file, inputs=echecs_affiches, outputs=[bloc_file, liste_echecs, echecs_affiches])
     # File d'attente
     bouton_ajouter_file.click(
@@ -2299,14 +2563,30 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
         fn=choisir_run, inputs=[ids_runs],
         outputs=[id_run, id_affiche, vue_choisie, liens, bouton_plan, etape_relance, bouton_relancer,
                  *boutons_fichiers, panneau_run, bouton_nouveau_projet, galerie_captures],
-    )
+    ).then(  # meme run choisi de nouveau (ex : apres une relance) : annonce et versions a jour
+        fn=functools.partial(actions_du_run_choisi, avec_desarmer=True), inputs=[id_run, etape_relance],
+        outputs=[annonce, ligne_confirmer_relance, bloc_versions, liste_versions, confirmation_restauration,
+                 message_versions, panneau_run, bouton_relire])
     bouton_actualiser.click(fn=actualiser_runs, inputs=[filtre_runs, recherche_runs], outputs=[table_runs, ids_runs])
     filtre_runs.change(fn=actualiser_runs, inputs=[filtre_runs, recherche_runs], outputs=[table_runs, ids_runs])
     recherche_runs.change(fn=actualiser_runs, inputs=[filtre_runs, recherche_runs], outputs=[table_runs, ids_runs])
     bouton_nouveau_projet.click(fn=preremplir_depuis_run, inputs=[id_run],
                                 outputs=[*champs_formulaire, onglets])
     etape_relance.change(fn=libelle_relancer, inputs=etape_relance, outputs=bouton_relancer)
-    # Relecture des user stories (remarque 1) : les questions du Product Owner, dans « Run en cours »
+    etape_relance.change(fn=annonce_relance, inputs=[id_run, etape_relance], outputs=annonce)
+    etape_relance.change(fn=desarmer_relance, outputs=ligne_confirmer_relance)
+    id_affiche.change(fn=annonce_relance, inputs=[id_run, etape_relance], outputs=annonce)
+    id_affiche.change(fn=desarmer_relance, outputs=ligne_confirmer_relance)
+    # Versions du code
+    id_affiche.change(fn=versions_pour, inputs=id_affiche,
+                      outputs=[bloc_versions, liste_versions, confirmation_restauration, message_versions])
+    bouton_restaurer.click(fn=preparer_restauration, inputs=liste_versions,
+                           outputs=[confirmation_restauration, texte_restauration])
+    liste_versions.change(fn=desarmer_relance, outputs=confirmation_restauration)
+    bouton_annuler_restauration.click(fn=desarmer_relance, outputs=confirmation_restauration)
+    bouton_confirmer_restauration.click(fn=confirmer_restauration, inputs=[id_affiche, liste_versions],
+                                        outputs=[liste_versions, confirmation_restauration, message_versions])
+    # Relecture des user stories : les questions du Product Owner, dans « Run en cours »
     id_affiche.change(fn=approbation_pour, inputs=id_affiche, outputs=bouton_relire)
     bouton_relire.click(fn=ouvrir_relecture, inputs=id_run, outputs=[resultat_state, onglets])
     resultat_state.change(fn=questions_pour, inputs=resultat_state,

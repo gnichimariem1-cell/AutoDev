@@ -41,6 +41,7 @@ ECHEC = "echec"
 ARRETE_MACHINE = "arrete (machine)"
 REMIS = "remis dans la file"
 A_APPROUVER = "user stories a approuver"
+ARRETE_MAIN = "arrete a ta demande"
 
 
 class ProjetDejaDansLaFile(ValueError):
@@ -146,7 +147,7 @@ class FileAttente:
     def ajouter(self, besoin: BesoinUtilisateur) -> ElementFile:
         with self._verrou:
             for e in self.elements:
-                if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE) and meme_projet(e.titre, besoin.titre_projet):
+                if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE, ARRETE_MAIN) and meme_projet(e.titre, besoin.titre_projet):
                     raise ProjetDejaDansLaFile(f"« {e.titre} » est deja dans la file (n° {e.numero}, {e.statut}) : "
                                                "il n'est pas ajoute une deuxieme fois.")
             numero = max((e.numero for e in self.elements), default=0) + 1
@@ -164,11 +165,11 @@ class FileAttente:
             self._sauver()
 
     def reprendre(self) -> None:
-        """Apres un arret de la machine : le run arrete est repris la ou il
-        s'est arrete, puis la file continue."""
+        """Apres un arret (machine, ou demande avec « Arreter apres l'etape en
+        cours ») : le run arrete est repris la ou il s'est arrete, puis la file continue."""
         with self._verrou:
             for element in self.elements:
-                if element.statut == ARRETE_MACHINE:
+                if element.statut in (ARRETE_MACHINE, ARRETE_MAIN):
                     element.statut, element.reprise = EN_ATTENTE, bool(element.id_run)
             self.en_pause, self.raison_pause = False, ""
             self._sauver()
@@ -269,6 +270,11 @@ class FileAttente:
                 # La suite ecrirait dans le meme output/ : la file attend l'approbation
                 self._finir(element, A_APPROUVER, "relire et approuver dans « Runs existants »")
                 self.mettre_en_pause(f"{element.titre} : user stories a approuver")
+                return
+            if etat.get("_arrete"):
+                # Arret demande dans « Run en cours » : la file attend que tu reprennes
+                self._finir(element, ARRETE_MAIN, "arrete apres l'etape en cours : « Reprendre la file » le reprend")
+                self.mettre_en_pause(f"{element.titre} : arrete a ta demande")
                 return
             cause = cause_de_l_arret(etat, run.exception)
             message = "" if cause == "succes" else message_d_arret(etat, run.exception)

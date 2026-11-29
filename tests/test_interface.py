@@ -107,7 +107,7 @@ def test_docker_non_joignable_validation_incomplete():
     assert app.statut_du_run({"succes": True}) == "SUCCES"
 
 
-# ---------- Remarque 6 : un run avec des echecs E2E restants n'est pas un SUCCES ----------
+# ---------- Un run avec des echecs E2E restants n'est pas un SUCCES ----------
 
 def test_echecs_e2e_restants_ne_sont_pas_un_succes():
     from types import SimpleNamespace
@@ -123,7 +123,7 @@ def test_echecs_e2e_restants_ne_sont_pas_un_succes():
     assert app.COULEURS_STATUT["ECHECS E2E"][1] == "#B45309"   # orange, pas rouge
 
 
-# ---------- Remarque 6, partie 2 : validation incomplete, blocage machine, filtres exacts ----------
+# ---------- Validation incomplete, blocage machine, filtres exacts ----------
 
 def test_chromium_absent_validation_incomplete():
     from types import SimpleNamespace
@@ -161,7 +161,7 @@ def test_filtre_echec_ne_montre_pas_les_echecs_e2e(monkeypatch):
     assert app.runs_pour_tableau("Blocage machine")[1] == ["b"]
 
 
-# ---------- Remarque 1 : relecture des user stories avant l'Architect ----------
+# ---------- Relecture des user stories avant l'Architect ----------
 
 def _graphe_test(tmp_path, monkeypatch):
     from langgraph.checkpoint.memory import MemorySaver
@@ -227,7 +227,7 @@ def test_statut_a_approuver():
     assert "approuve" in app.message_en_ce_moment(resultat)
 
 
-# ---------- Remarque 1, maquette G : les questions du Product Owner ----------
+# ---------- Les questions du Product Owner ----------
 
 def test_questions_du_po_lues_depuis_la_reponse():
     from src.agent_po.product_owner import _valider

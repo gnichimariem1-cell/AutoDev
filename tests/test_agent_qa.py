@@ -130,3 +130,69 @@ def test_erreur_de_collecte_sans_coverage_est_un_echec(mock_run, tmp_path, monke
     assert rapport.succes is False
     assert rapport.couverture_pct == 0.0
     assert any("OLLAMA_REPLY" in e for e in rapport.erreurs)
+
+
+# --- Controle statique du frontend : liens, labels, pages vides, routes d'API ---
+
+def _front(tmp_path, pages, js=None):
+    for nom, contenu in pages.items():
+        (tmp_path / nom).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / nom).write_text(contenu)
+    for nom, contenu in (js or {}).items():
+        (tmp_path / nom).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / nom).write_text(contenu)
+    return str(tmp_path)
+
+
+@patch("src.agent_qa.qa.shutil.which", return_value=None)
+def test_qa_front_liens_casses_et_labels(_, tmp_path):
+    dossier = _front(tmp_path, {
+        "index.html": '<link rel="stylesheet" href="css/style.css"><script src="js/app.js"></script>'
+                      '<a href="detail.html?id=1">Voir</a><a href="https://exemple.org">ext</a>'
+                      '<label for="nom">Nom</label><input id="nom">'
+                      '<input id="debut" type="date"><label>Fin <input name="fin"></label>'
+                      '<input type="hidden" name="t"><select aria-label="Filtre"></select><textarea name="note"></textarea>',
+        "vide.html": "  \n",
+    }, js={"js/app.js": "fetch('/x')"})
+    rapport = lancer_tests_frontend(dossier)
+    assert rapport.succes is False
+    texte = "\n".join(rapport.erreurs)
+    assert "css/style.css, fichier introuvable" in texte
+    assert "detail.html?id=1, fichier introuvable" in texte
+    assert "« debut » n'a pas de label" in texte and "« note » n'a pas de label" in texte
+    assert "« nom »" not in texte and "« fin »" not in texte and "Filtre" not in texte
+    assert "vide.html est vide" in texte
+    assert "exemple.org" not in texte and "js/app.js" not in texte
+    assert rapport.avertissements == ["Node absent : la syntaxe JavaScript n'a pas ete verifiee."]
+
+
+@patch("src.agent_qa.qa.shutil.which", return_value=None)
+def test_qa_front_routes_d_api_absentes(_, tmp_path):
+    front = tmp_path / "frontend"
+    back = tmp_path / "backend"
+    _front(front, {"index.html": "<html></html>"}, js={
+        "js/api.js": "fetch(`${API_URL}/projects/${id}/compare`); fetch(`${API_URL}/projects/${id}/comparaison`);"
+                     "fetch('/api/experiences?page=2'); api.post('/reservations', {})"})
+    (back / "app" / "routes").mkdir(parents=True)
+    (back / "app" / "routes" / "projets.py").write_text(
+        'router = APIRouter(prefix="/projects")\n@router.get("/{projet_id}/comparaison")\ndef c(): ...\n')
+    (back / "app" / "main.py").write_text('@app.get("/experiences")\ndef e(): ...\n@app.post("/reservations")\ndef r(): ...\n')
+    rapport = lancer_tests_frontend(str(front), str(back))
+    assert rapport.succes is True  # un avertissement ne bloque pas
+    routes = [a for a in rapport.avertissements if "appelle" in a]
+    assert routes == ["js/api.js appelle /projects/${id}/compare : aucune route du backend ne correspond"]
+
+
+def test_qa_front_sans_backend_pas_d_avertissement_de_route(tmp_path):
+    rapport = lancer_tests_frontend(_front(tmp_path, {"index.html": "<html></html>"}), str(tmp_path / "absent"))
+    assert rapport.succes is True and not any("appelle" in a for a in rapport.avertissements)
+
+
+def test_carte_qa_front_affiche_les_avertissements():
+    from src.agent_form import app
+    from src.common.schemas import RapportQAFrontend
+    resultat = {"rapport_frontend": RapportQAFrontend(fichiers_verifies=["index.html"], succes=True,
+                                                      avertissements=["js/a.js appelle /x : aucune route"])}
+    assert app._resume_etape("QA Frontend", resultat) == "Contrôle statique · 1 fichiers vérifiés · 1 avertissement(s)"
+    assert any(titre.startswith("Avertissements") for _, titre, _, _ in app._blocs_par_etape(resultat))
+    assert "Avertissements (ne bloquent pas)" in app._section_qa_frontend(resultat)

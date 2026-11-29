@@ -104,6 +104,8 @@ class RapportQAFrontend(BaseModel):
     fichiers_verifies: list[str]
     succes: bool
     erreurs: list[str] = []
+    # Signales sans bloquer le run (ex : route d'API introuvable, Node absent)
+    avertissements: list[str] = []
 
 class SortieDockerization(BaseModel):
     """Sortie du Dockerization Agent"""

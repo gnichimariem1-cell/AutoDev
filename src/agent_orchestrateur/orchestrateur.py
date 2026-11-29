@@ -41,6 +41,7 @@ from src.common.schemas import BesoinUtilisateur
 from src.common.logging_config import configurer_logging
 from src.agent_orchestrateur.graphe import construire_graphe, LIMITE_RECURSION
 from src.agent_orchestrateur.sauvegarde import creer_checkpointer
+from src.agent_orchestrateur import instantanes
 
 logger = configurer_logging()
 
@@ -89,17 +90,65 @@ def _config(id_run: str) -> dict:
     return {"configurable": {"thread_id": id_run}, "recursion_limit": LIMITE_RECURSION}
 
 
+# --- Arreter un run apres l'etape en cours ---
+# Ids des runs dont l'arret a ete demande depuis la Vue : _suivre le lit apres
+# chaque etape. L'etape en cours se termine (rien n'est perdu), la suivante ne
+# demarre pas ; le run reste INTERROMPU et se reprend la ou il s'est arrete.
+_ARRETS_DEMANDES: set[str] = set()
+
+
+def demander_arret(id_run: str) -> None:
+    if id_run:
+        _ARRETS_DEMANDES.add(id_run)
+        logger.info("Arret demande pour le run '%s' (a la fin de l'etape en cours)", id_run)
+
+
+def annuler_arret(id_run: str) -> None:
+    _ARRETS_DEMANDES.discard(id_run)
+
+
+def arret_demande(id_run: str) -> bool:
+    return id_run in _ARRETS_DEMANDES
+
+
+def _enregistrer_version(etat: dict, id_run: str, noeud: str) -> None:
+    """Version du code apres l'etape, reliee a la sauvegarde LangGraph
+    prise juste apres : un rejeu a partir de l'etape suivante remet ce code."""
+    try:
+        checkpoint = GRAPHE.get_state({"configurable": {"thread_id": id_run}}).config["configurable"].get("checkpoint_id")
+        instantanes.enregistrer(etat.get("dossier_docker", "output"), id_run, noeud, checkpoint=checkpoint)
+    except Exception as exc:  # une version manquee ne doit jamais arreter le run
+        logger.warning("Version du code non enregistree apres '%s' : %s", noeud, exc)
+
+
 def _suivre(entree, config: dict, etat: dict):
     """Execute le graphe et renvoie (noeud termine, etat courant) apres chaque noeud.
     stream_mode="updates" : chaque evenement contient les cles modifiees par le
     noeud ; l'etat n'ayant pas de reducer, les fusionner suffit a obtenir l'etat
-    complet (identique a celui renvoye par GRAPHE.invoke)."""
-    for evenement in GRAPHE.stream(entree, config=config, stream_mode="updates"):
+    complet (identique a celui renvoye par GRAPHE.invoke).
+    Apres chaque noeud : une version du code est enregistree, puis, si un arret a
+    ete demande, le run s'arrete la (evenement "arret" ; etat["_arrete"] = derniere
+    etape terminee, etat["_interrompu"] = etape qui n'a pas demarre)."""
+    id_run = config["configurable"]["thread_id"]
+    annuler_arret(id_run)  # une demande restee d'un run precedent ne compte pas
+    # durability="sync" : la sauvegarde de chaque etape est ecrite avant que l'etape
+    # suivante demarre, et avant que l'evenement arrive ici (la version du code y est reliee)
+    for evenement in GRAPHE.stream(entree, config=config, stream_mode="updates", durability="sync"):
         for noeud, mise_a_jour in evenement.items():
             if noeud == "__interrupt__":  # arret avant l'approbation : signale juste apres
                 continue
             etat.update(mise_a_jour or {})
+            if noeud != "echec":
+                _enregistrer_version(etat, id_run, noeud)
             yield noeud, etat
+            suivante = GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next if arret_demande(id_run) else ()
+            if suivante:  # arret demande, et le run n'est pas fini
+                annuler_arret(id_run)
+                etat["_arrete"], etat["_interrompu"] = noeud, suivante[0]
+                logger.info("=== Run '%s' arrete a la demande apres l'etape '%s' ===", id_run, noeud)
+                yield "arret", etat
+                return
+    annuler_arret(id_run)
     if en_attente_d_approbation(config["configurable"]["thread_id"]):
         etat["_a_approuver"] = True
         yield "approbation", etat
@@ -242,8 +291,49 @@ def rejouer_pipeline_en_direct(id_run: str, etape: str):
     LangGraph cree une nouvelle branche a partir de la sauvegarde choisie."""
     sauvegarde = point_de_rejeu(id_run, etape)
     logger.info("=== Rejeu du run '%s' a partir de l'etape %s ===", id_run, etape)
+    remettre_code_avant(id_run, sauvegarde)
     config = dict(sauvegarde.config, recursion_limit=LIMITE_RECURSION)
     yield from _suivre(None, config, dict(sauvegarde.values))
+
+
+def remettre_code_avant(id_run: str, sauvegarde) -> str:
+    """Avant un rejeu : remet output/ tel qu'il etait juste avant l'etape rejouee
+    (version enregistree apres l'etape precedente). Le code actuel est d'abord
+    garde comme version, pour pouvoir y revenir. Renvoie ce qui a ete fait."""
+    dossier = sauvegarde.values.get("dossier_docker", "output")
+    version = instantanes.version_du_checkpoint(id_run, sauvegarde.config["configurable"].get("checkpoint_id"))
+    if version is None:
+        logger.info("Aucune version du code enregistree avant cette etape : output/ n'est pas remis en arriere.")
+        return "aucune version"
+    instantanes.enregistrer(dossier, id_run, "avant_rejeu", libelle="avant le rejeu")
+    resultat = instantanes.restaurer(dossier, id_run, version["n"])
+    logger.info("Code remis a la version n° %s (apres '%s') : %s fichier(s) reecrit(s), %s efface(s)",
+                version["n"], version["etape"], resultat["reecrits"], resultat["effaces"])
+    return f"version n° {version['n']}"
+
+
+def versions_du_code(id_run: str) -> list[dict]:
+    """Les versions du code du run, de la plus recente a la plus ancienne."""
+    return list(reversed(instantanes.lire_versions(id_run)))
+
+
+def restaurer_version(id_run: str, numero: int) -> dict:
+    """Remet output/ a la version numero du run (sans relancer d'agent). Le code
+    actuel est d'abord garde comme nouvelle version. Refuse si les fichiers du run
+    ont ete archives par un run plus recent (on ecraserait un autre projet)."""
+    valeurs = etat_du_run(id_run)
+    if not valeurs:
+        raise RepriseImpossible(f"Aucun run '{id_run}' dans les sauvegardes.")
+    dossier = valeurs.get("dossier_docker", "output")
+    marqueur = Path(dossier) / FICHIER_ID_RUN
+    if marqueur.exists() and marqueur.read_text().strip() != id_run:
+        raise RepriseImpossible(
+            f"Les fichiers de '{id_run}' ont ete archives par le run '{marqueur.read_text().strip()}' : "
+            "output/ contient un autre projet.")
+    gardee = instantanes.enregistrer(dossier, id_run, "avant_restauration", libelle="avant la restauration")
+    resultat = instantanes.restaurer(dossier, id_run, int(numero))
+    logger.info("Run '%s' : code remis a la version n° %s", id_run, numero)
+    return dict(resultat, gardee=gardee["n"] if gardee else None)
 
 
 # --- Historique des runs (onglet « Runs existants » de la Vue) ---
@@ -260,6 +350,8 @@ def etat_du_run(id_run: str) -> dict:
     etat = dict(snapshot.values or {})
     if snapshot.next == ("approbation",):
         etat["_a_approuver"] = True
+    elif snapshot.next and etat:
+        etat["_interrompu"] = snapshot.next[0]  # arrete avant cette etape (a la demande ou application fermee)
     return etat
 
 

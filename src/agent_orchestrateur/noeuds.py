@@ -188,7 +188,7 @@ def noeud_frontend(etat: EtatPipeline) -> dict:
 def noeud_qa_frontend(etat: EtatPipeline) -> dict:
     tentative = etat.get("tentative_frontend", 0) + 1
     logger.info("[7/9] QA Agent frontend : tentative %d/%d", tentative, MAX_TENTATIVES)
-    rapport = lancer_tests_frontend(etat["dossier_frontend"])
+    rapport = lancer_tests_frontend(etat["dossier_frontend"], etat.get("dossier_backend"))
     if rapport.succes:
         logger.info("[7/9] QA Agent frontend : OK (%d fichiers verifies)", len(rapport.fichiers_verifies))
     return {"rapport_frontend": rapport, "tentative_frontend": tentative, "etape": "frontend"}
@@ -279,7 +279,7 @@ def _controles_apres_correction(etat: EtatPipeline, maj: dict) -> list[EchecE2E]
         echecs.append(EchecE2E(id="tests unitaires", type="api", test="backend/tests/", cause="application",
                                message="Les tests unitaires du backend ne passent plus apres la correction :\n"
                                        + "\n".join(qa.erreurs)[-1500:]))
-    qa_front = lancer_tests_frontend(etat["dossier_frontend"])
+    qa_front = lancer_tests_frontend(etat["dossier_frontend"], etat.get("dossier_backend"))
     maj["rapport_frontend"] = qa_front
     if not qa_front.succes:
         echecs.append(EchecE2E(id="QA frontend", type="interface", test="frontend/", cause="application",

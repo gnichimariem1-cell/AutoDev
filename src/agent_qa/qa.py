@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import json
 import shutil
@@ -106,18 +107,144 @@ def lancer_tests(dossier_code: str) -> RapportQA:
     )
 
 
-def lancer_tests_frontend(dossier_code: str) -> RapportQAFrontend:
-    """Verifie le frontend genere : presence d'index.html et validite syntaxique
-    des fichiers JS (via `node --check`, si node est disponible)."""
-    dossier = Path(dossier_code)
+# --- Controle statique du frontend ---
+# Le QA Frontend lit les fichiers sans les executer : les boutons et parcours
+# sont testes ensuite dans un vrai navigateur par les Tests E2E.
+DOSSIERS_IGNORES_FRONT = {"node_modules", ".git", "dist", "build", "test-results", "__pycache__"}
+_BALISE = re.compile(r"<(script|link|img|a|input|select|textarea|label)\b([^>]*)>", re.IGNORECASE)
+_ATTRIBUT = re.compile(r"""([a-zA-Z_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+_LABEL_ENTOURANT = re.compile(r"<label\b[^>]*>(.*?)</label>", re.IGNORECASE | re.DOTALL)
+_TYPES_SANS_LABEL = {"hidden", "submit", "button", "reset", "image"}
+_LIENS_EXTERNES = ("http:", "https:", "//", "#", "data:", "mailto:", "tel:", "javascript:", "blob:")
+_APPELS_API = [
+    re.compile(r"""\bfetch\(\s*([`'"])(.*?)\1""", re.DOTALL),
+    re.compile(r"""\b(?:axios|api|http|client)\.(?:get|post|put|patch|delete)\(\s*([`'"])(.*?)\1""", re.DOTALL),
+]
+_ROUTE_BACKEND = re.compile(r"""@\w+\.(?:get|post|put|patch|delete|api_route)\(\s*["']([^"']*)["']""")
+_PREFIXE_ROUTEUR = re.compile(r"""APIRouter\([^)]*prefix\s*=\s*["']([^"']*)["']""")
+MAX_AVERTISSEMENTS_ROUTES = 10
+
+
+def _attributs(texte: str) -> dict[str, str]:
+    return {m.group(1).lower(): next(v for v in m.groups()[1:] if v is not None) for m in _ATTRIBUT.finditer(texte)}
+
+
+def _fichiers_front(dossier: Path, motif: str) -> list[Path]:
+    return sorted(f for f in dossier.rglob(motif)
+                  if f.is_file() and not any(p in DOSSIERS_IGNORES_FRONT for p in f.relative_to(dossier).parts[:-1]))
+
+
+def _lien_local_casse(page: Path, dossier: Path, cible: str) -> bool:
+    cible = cible.strip()
+    if not cible or cible.lower().startswith(_LIENS_EXTERNES) or "${" in cible or "{{" in cible:
+        return False
+    chemin = cible.split("#")[0].split("?")[0]
+    if not chemin:
+        return False
+    fichier = (dossier / chemin.lstrip("/")) if chemin.startswith("/") else (page.parent / chemin)
+    return not fichier.exists()
+
+
+def _controler_page(page: Path, dossier: Path) -> list[str]:
+    """Liens locaux casses et champs sans label d'une page HTML."""
     erreurs = []
+    nom = page.relative_to(dossier).as_posix()
+    html = page.read_text(encoding="utf-8", errors="replace")
+    balises = [(m.group(0), m.group(1).lower(), _attributs(m.group(2))) for m in _BALISE.finditer(html)]
+    ids_labels = {attributs["for"] for _, balise, attributs in balises if balise == "label" and attributs.get("for")}
+    entoures = " ".join(_LABEL_ENTOURANT.findall(html))
+    for texte, balise, attributs in balises:
+        href = attributs.get("href", "")
+        cible = {"script": attributs.get("src"), "img": attributs.get("src"),
+                 "link": href if "stylesheet" in attributs.get("rel", "").lower() else None,
+                 "a": href if href.split("?")[0].split("#")[0].endswith(".html") else None}.get(balise)
+        if cible and _lien_local_casse(page, dossier, cible):
+            erreurs.append(f"{nom} : <{balise}> pointe vers {cible}, fichier introuvable")
+        if balise not in ("input", "select", "textarea"):
+            continue
+        if balise == "input" and attributs.get("type", "text").lower() in _TYPES_SANS_LABEL:
+            continue
+        if any(attributs.get(a) for a in ("aria-label", "aria-labelledby", "title")):
+            continue
+        identifiant = attributs.get("id")
+        if (identifiant and identifiant in ids_labels) or texte in entoures:
+            continue  # <label for="id">, ou champ place a l'interieur de son <label>
+        nom_champ = identifiant or attributs.get("name") or balise
+        erreurs.append(f"{nom} : le champ « {nom_champ} » n'a pas de label (<label for> ou aria-label)")
+    return erreurs
+
+
+def _segments(chemin: str) -> list[str]:
+    chemin = re.sub(r"\$\{[^}]*\}|\{[^}]*\}|:\w+", "{}", chemin.split("?")[0].split("#")[0])
+    return [s for s in chemin.strip("/").split("/") if s]
+
+
+def _meme_route(appel: list[str], route: list[str]) -> bool:
+    """Compare la fin des deux chemins ({} accepte tout) : le frontend peut ajouter un
+    prefixe (/api), le backend un prefixe de routeur."""
+    n = min(len(appel), len(route))
+    if n == 0 or abs(len(appel) - len(route)) > 1:
+        return False
+    return all(a == r or "{}" in (a, r) for a, r in zip(appel[-n:], route[-n:]))
+
+
+def _routes_backend(dossier_backend: Path) -> list[list[str]]:
+    routes = []
+    for fichier in _fichiers_front(dossier_backend, "*.py"):
+        texte = fichier.read_text(encoding="utf-8", errors="replace")
+        prefixe = (_PREFIXE_ROUTEUR.findall(texte) or [""])[0]
+        for route in _ROUTE_BACKEND.findall(texte):
+            routes.append(_segments(prefixe + route))
+            routes.append(_segments(route))
+    return routes
+
+
+def _routes_inconnues(fichiers_js: list[Path], dossier: Path, dossier_backend: Path) -> list[str]:
+    """Appels d'API du JavaScript dont aucune route FastAPI ne correspond (heuristique)."""
+    routes = _routes_backend(dossier_backend)
+    if not routes:
+        return []
+    avertissements, vus = [], set()
+    for fichier in fichiers_js:
+        texte = fichier.read_text(encoding="utf-8", errors="replace")
+        for motif in _APPELS_API:
+            for m in motif.finditer(texte):
+                chemin = re.sub(r"^(\$\{[^}]*\}|https?://[^/]+)", "", m.group(2).strip()).split("?")[0]
+                if not chemin.startswith("/") or re.search(r"\.(html|js|css|json|png|svg)$", chemin):
+                    continue
+                appel = _segments(chemin)
+                cle = "/".join(appel)
+                if not appel or cle in vus or any(_meme_route(appel, r) for r in routes):
+                    continue
+                vus.add(cle)
+                avertissements.append(f"{fichier.relative_to(dossier).as_posix()} appelle {chemin} : "
+                                      "aucune route du backend ne correspond")
+    return avertissements[:MAX_AVERTISSEMENTS_ROUTES]
+
+
+def lancer_tests_frontend(dossier_code: str, dossier_backend: str | None = None) -> RapportQAFrontend:
+    """Controle statique du frontend genere (sans navigateur).
+    Erreurs (renvoyees au Frontend Agent pour correction) : index.html manquant, page
+    vide, syntaxe JavaScript (node --check), liens locaux casses (scripts, styles,
+    images, pages), champs de formulaire sans label.
+    Avertissements (signales, ne bloquent pas) : Node absent, appels d'API sans route
+    correspondante dans le backend."""
+    dossier = Path(dossier_code)
+    erreurs, avertissements = [], []
 
     index_html = dossier / "index.html"
     if not index_html.exists():
         erreurs.append(f"{index_html} est manquant.")
 
-    fichiers_js = list(dossier.rglob("*.js"))
-    fichiers_verifies = [str(index_html)] + [str(f) for f in fichiers_js]
+    pages = _fichiers_front(dossier, "*.html") if dossier.is_dir() else []
+    fichiers_js = _fichiers_front(dossier, "*.js") if dossier.is_dir() else []
+    fichiers_verifies = [str(index_html)] + [str(p) for p in pages if p != index_html] + [str(f) for f in fichiers_js]
+
+    for page in pages:
+        if not page.read_text(encoding="utf-8", errors="replace").strip():
+            erreurs.append(f"{page.relative_to(dossier).as_posix()} est vide.")
+            continue
+        erreurs.extend(_controler_page(page, dossier))
 
     node_bin = shutil.which("node")
     if node_bin:
@@ -128,9 +255,15 @@ def lancer_tests_frontend(dossier_code: str) -> RapportQAFrontend:
             )
             if resultat.returncode != 0:
                 erreurs.append(f"{fichier} : {resultat.stderr.strip()}")
+    elif fichiers_js:
+        avertissements.append("Node absent : la syntaxe JavaScript n'a pas ete verifiee.")
+
+    if dossier_backend and Path(dossier_backend).is_dir():
+        avertissements.extend(_routes_inconnues(fichiers_js, dossier, Path(dossier_backend)))
 
     return RapportQAFrontend(
         fichiers_verifies=fichiers_verifies,
         succes=(len(erreurs) == 0),
         erreurs=erreurs,
+        avertissements=avertissements,
     )

@@ -94,21 +94,30 @@ def _config(id_run: str) -> dict:
 # Ids des runs dont l'arret a ete demande depuis la Vue : _suivre le lit apres
 # chaque etape. L'etape en cours se termine (rien n'est perdu), la suivante ne
 # demarre pas ; le run reste INTERROMPU et se reprend la ou il s'est arrete.
-_ARRETS_DEMANDES: set[str] = set()
+# Valeur : le noeud apres lequel s'arreter, ou None pour « apres l'etape en cours ».
+_ARRETS_DEMANDES: dict[str, str | None] = {}
 
 
-def demander_arret(id_run: str) -> None:
+def demander_arret(id_run: str, apres: str | None = None) -> None:
+    """Arret du run a la fin de l'etape en cours (apres=None), ou a la fin de l'etape
+    apres (un noeud du graphe, ex : "frontend") ; une nouvelle demande remplace l'ancienne."""
     if id_run:
-        _ARRETS_DEMANDES.add(id_run)
-        logger.info("Arret demande pour le run '%s' (a la fin de l'etape en cours)", id_run)
+        _ARRETS_DEMANDES[id_run] = apres
+        logger.info("Arret demande pour le run '%s' (%s)", id_run,
+                    f"apres l'etape '{apres}'" if apres else "a la fin de l'etape en cours")
 
 
 def annuler_arret(id_run: str) -> None:
-    _ARRETS_DEMANDES.discard(id_run)
+    _ARRETS_DEMANDES.pop(id_run, None)
 
 
 def arret_demande(id_run: str) -> bool:
     return id_run in _ARRETS_DEMANDES
+
+
+def arret_cible(id_run: str) -> str | None:
+    """Le noeud apres lequel le run s'arretera (None : apres l'etape en cours)."""
+    return _ARRETS_DEMANDES.get(id_run)
 
 
 def _enregistrer_version(etat: dict, id_run: str, noeud: str) -> None:
@@ -141,7 +150,8 @@ def _suivre(entree, config: dict, etat: dict):
             if noeud != "echec":
                 _enregistrer_version(etat, id_run, noeud)
             yield noeud, etat
-            suivante = GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next if arret_demande(id_run) else ()
+            a_arreter = arret_demande(id_run) and arret_cible(id_run) in (None, noeud)
+            suivante = GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next if a_arreter else ()
             if suivante:  # arret demande, et le run n'est pas fini
                 annuler_arret(id_run)
                 etat["_arrete"], etat["_interrompu"] = noeud, suivante[0]

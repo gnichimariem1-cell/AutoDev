@@ -258,7 +258,35 @@ def test_questions_affichees_pour_un_run_a_approuver(monkeypatch):
     resultat = {"succes": True, "_a_approuver": True, "id_run": "r1",
                 "user_stories": SimpleNamespace(user_stories=[1, 2, 3], questions=[q])}
     sorties = app.questions_pour(resultat)
-    assert sorties[0]["visible"] is True
+    assert sorties[0]["visible"] is False  # replie : le bouton sous la carte Product Owner l'ouvre
+    assert sorties[-1]["visible"] is True and sorties[-1]["value"] == "Répondre aux 1 question(s) du Product Owner ▾"
     assert sorties[2]["choices"] == ["Une", "Plusieurs"] and sorties[2]["value"] == "Une"
     assert sorties[3]["visible"] is False
     assert app.questions_pour({"succes": True})[0]["visible"] is False
+    assert app.questions_pour({"succes": True})[-1]["visible"] is False
+    assert [u["visible"] for u in app.ouvrir_questions()] == [True, False]
+    assert [u["visible"] for u in app.replier_questions()] == [False, True]
+
+
+def test_run_en_cours_coupe_apres_la_carte_product_owner(agents):
+    """Les questions s'affichent entre la carte Product Owner (haut) et les autres (bas)."""
+    from src.agent_form import app
+    from src.agent_orchestrateur.orchestrateur import executer_pipeline
+    from tests.sorties import BESOIN
+    resultat = executer_pipeline(BESOIN)
+    haut, bas = app.vue_run(resultat, partie="haut"), app.vue_run(resultat, partie="bas")
+    assert "Product Owner</span>" in haut and "Architect</span>" not in haut
+    assert "Architect</span>" in bas and "Product Owner</span>" not in bas
+    assert app.vue_run(None, partie="bas") == ""
+
+
+def test_carte_product_owner_annonce_les_questions(monkeypatch):
+    from src.agent_form import app
+    from src.common.schemas import QuestionPO
+    from tests.sorties import USER_STORIES
+    monkeypatch.setattr(app, "run_archive", lambda r: False)
+    q = QuestionPO(id="Q1", user_stories=["US1"], question="Une ou plusieurs ?", options=["Une", "Plusieurs"])
+    stories = USER_STORIES.model_copy(update={"questions": [q, q]})
+    en_attente = {"succes": True, "_a_approuver": True, "id_run": "r1", "user_stories": stories}
+    assert app._resume_etape("Product Owner", en_attente).endswith(" · 2 question(s) pour toi")
+    assert "pour toi" not in app._resume_etape("Product Owner", {"succes": True, "user_stories": stories})

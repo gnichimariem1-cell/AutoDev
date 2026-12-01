@@ -26,7 +26,8 @@ from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline_en_direct, reprendre_pipeline_en_direct, point_de_reprise, RepriseImpossible,
     rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES,
     historique_runs, etat_du_run, FICHIER_ID_RUN, etapes_non_effectuees, DOSSIER_ARCHIVES,
-    preparer_approbation, demander_arret, annuler_arret, arret_demande, versions_du_code, restaurer_version,
+    preparer_approbation, demander_arret, annuler_arret, arret_demande, arret_cible, versions_du_code,
+    restaurer_version,
 )
 from src.agent_orchestrateur.instantanes import resume as resume_version, version_du_checkpoint
 from src.agent_orchestrateur.file_attente import (
@@ -610,6 +611,12 @@ STYLES_ETAT = {
 }
 
 
+# Noeud de correction -> etape de la barre (son controle) : un run arrete avant une
+# correction reprendra sur ce controle
+CORRECTION_VERS_CONTROLE = {"correction_backend": "QA Backend", "correction_frontend": "QA Frontend",
+                            "correction_docker": "Validation Docker", "correction_e2e": "Tests E2E"}
+
+
 def etats_des_etapes(resultat) -> list[tuple[str, str, str]]:
     """Pour chaque etape : (libelle, etat, detail). etat parmi ok, en_cours, ko,
     attention, attente. Calcule uniquement a partir du resultat du pipeline."""
@@ -669,9 +676,11 @@ def etats_des_etapes(resultat) -> list[tuple[str, str, str]]:
             etat, actif_trouve = "en_cours", True
         etapes.append((libelle, etat, detail))
     if not en_cours and not plantage and (resultat.get("_arrete") or resultat.get("_interrompu")):
-        # Run arrete : la premiere etape pas encore faite est marquee « arret ici »
+        # Run arrete : l'etape ou il reprendra est marquee « arret ici » (le controle dont
+        # la correction n'a pas demarre, sinon la premiere etape pas encore faite)
+        controle = CORRECTION_VERS_CONTROLE.get(resultat.get("_interrompu"))
         for i, (libelle, etat, detail) in enumerate(etapes):
-            if etat == "attente":
+            if (controle and libelle == controle) or (not controle and etat == "attente"):
                 etapes[i] = (libelle, "attention", "arrêt ici")
                 break
     return etapes
@@ -803,6 +812,36 @@ HEAD_AUTODEV = """<script>
   verifier();
   setInterval(verifier, 10000);
 })();
+(() => {
+  // Points d'arret : un clic sur une etape de la barre (run en cours) garde l'etape
+  // dans window.__autodevPoint, puis clique le bouton cache #bouton-point-arret, dont
+  // l'evenement envoie cette etape a l'application.
+  if (window.__autodevPointsArret) return;
+  window.__autodevPointsArret = true;
+  document.addEventListener('click', (e) => {
+    const etape = e.target.closest('[data-point-arret]');
+    if (!etape) return;
+    e.preventDefault();
+    const bouton = document.querySelector('#bouton-point-arret');
+    if (!bouton) return;
+    window.__autodevPoint = etape.dataset.pointArret;
+    bouton.click();
+  }, true);
+})();
+(() => {
+  // Boutons des lignes de la file d'attente (Retirer, Remettre) : meme principe
+  if (window.__autodevActionsFile) return;
+  window.__autodevActionsFile = true;
+  document.addEventListener('click', (e) => {
+    const ligne = e.target.closest('[data-file-action]');
+    if (!ligne) return;
+    e.preventDefault();
+    const bouton = document.querySelector('#bouton-action-file');
+    if (!bouton) return;
+    window.__autodevActionFile = ligne.dataset.fileAction;
+    bouton.click();
+  }, true);
+})();
 </script>"""
 
 
@@ -811,6 +850,14 @@ CSS_AUTODEV = """
 .carte { background: #FFFFFF !important; border: 1px solid #E5E7EB !important;
          border-radius: 12px !important; padding: 14px !important; gap: 10px !important; }
 .carte .prose, .carte .prose * { color: #374151 !important; }
+.suivi-run { gap: 6px !important; }
+#point-arret, #bouton-point-arret, #action-file, #bouton-action-file { display: none !important; }
+.barre-arret { align-items: flex-end !important; }
+/* les cartes du suivi (gr.HTML) sont en retrait de 12 px : les questions s'alignent dessus, decalees de 24 px */
+.sous-po { margin-left: 36px !important; margin-right: 12px !important; box-sizing: border-box !important;
+           width: calc(100% - 48px) !important; min-width: 0 !important; }
+button.sous-po { width: auto !important; align-self: flex-start; padding: 10px 20px !important; }
+.carte.questions-po { border: 2px solid #C2410C !important; }
 .table-runs, .table-runs * { font-family: var(--font) !important; }
 .table-runs td { font-size: 14px !important; overflow-wrap: anywhere; }
 .table-runs table { table-layout: fixed !important; width: 100% !important; }
@@ -1040,20 +1087,22 @@ def message_en_ce_moment(resultat) -> str:
                     "repris. « Relancer comme nouveau projet » (onglet « Runs existants ») le refait.")
         if resultat.get("_arrete"):
             return (f"Arrêté à ta demande après « {_libelle_etape(resultat['_arrete'])} » : rien de ce qui est fait "
-                    "n'est perdu. Corrige ce que tu veux (règles d'un agent, clé, machine), puis, dans « Runs "
-                    f"existants », « Relancer à partir de : La ou il s'est arrete ({suivante}) ».")
+                    "n'est perdu. Corrige ce que tu veux (règles d'un agent, clé, machine), puis clique sur "
+                    f"« Reprendre à « {suivante} » », en haut de « Run en cours » (ou, dans « Runs existants », "
+                    "« Relancer à partir de : La ou il s'est arrete »).")
         return (f"Le run s'est arrêté avant « {suivante} » (arrêt demandé, ou application fermée pendant le run). "
-                f"Dans « Runs existants », « Relancer à partir de : La ou il s'est arrete ({suivante}) » le reprend "
-                "sans refaire les étapes déjà faites.")
+                f"« Reprendre à « {suivante} » », en haut de « Run en cours » (ou « Relancer à partir de : La ou il "
+                "s'est arrete » dans « Runs existants »), le reprend sans refaire les étapes déjà faites.")
     if statut == "A APPROUVER":
         stories = getattr(resultat.get("user_stories"), "user_stories", None) or []
         questions = getattr(resultat.get("user_stories"), "questions", None) or []
         if questions:
-            return (f"Le Product Owner a écrit {len(stories)} user stories et te pose {len(questions)} "
-                    "question(s) ci-dessous, sur des choix que ta demande ne précisait pas. Réponds en un "
-                    "clic, puis approuve : aucun code n'est écrit avant.")
+            n = len(questions[:MAX_QUESTIONS])
+            return (f"Le Product Owner a écrit {len(stories)} user stories et te pose {n} question(s), sur des "
+                    f"choix que ta demande ne précisait pas. Clique sur « Répondre aux {n} question(s) », sous "
+                    "sa carte, réponds en un clic, puis valide : aucun code n'est écrit avant.")
         return (f"Le Product Owner a écrit {len(stories)} user stories, sans question. Relis-les (carte "
-                "« Product Owner »), puis approuve-les ci-dessous : aucun code n'est écrit avant.")
+                "« Product Owner »), puis « Relire et approuver », sous sa carte : aucun code n'est écrit avant.")
     if statut == "VALIDATION INCOMPLETE" and etapes_non_effectuees(resultat) == ["interface"]:
         return ("Termine, mais les scenarios d'interface n'ont pas ete joues : le navigateur n'est pas installe "
                 "dans l'image AutoDev (seuls les scenarios API ont ete lances). Reconstruis l'image AutoDev, "
@@ -1095,8 +1144,11 @@ def message_en_ce_moment(resultat) -> str:
         return "Le run s'est arrete."
     for libelle, etat, detail in etats:
         if etat == "en_cours":
-            fin = (" Arrêt demandé : le run s'arrêtera à la fin de cette étape." if arret_demande(resultat.get("id_run"))
-                   else " Tu peux fermer la page : le run continue.")
+            fin = " Tu peux fermer la page : le run continue."
+            if arret_demande(resultat.get("id_run")):
+                cible = arret_cible(resultat.get("id_run"))
+                fin = (f" Arrêt programmé après « {_libelle_barre(cible)} »." if cible
+                       else " Arrêt demandé : le run s'arrêtera à la fin de cette étape.")
             if detail.startswith("correction"):
                 tentative = detail.split("tentative ")[-1]
                 return (f"{libelle} : des erreurs ont ete trouvees, {CORRECTEURS.get(libelle, 'correction en cours')}"
@@ -1122,7 +1174,9 @@ def _resume_etape(libelle, resultat) -> str:
         if libelle == "Product Owner":
             stories = resultat["user_stories"].user_stories
             n = {p: sum(1 for us in stories if us.priorite == p) for p in ("haute", "moyenne", "basse")}
-            return f"{len(stories)} user stories · {n['haute']} haute, {n['moyenne']} moyenne, {n['basse']} basse"
+            questions = getattr(resultat["user_stories"], "questions", None) or []
+            a_repondre = f" · {len(questions[:MAX_QUESTIONS])} question(s) pour toi" if questions and _en_attente(resultat) else ""
+            return f"{len(stories)} user stories · {n['haute']} haute, {n['moyenne']} moyenne, {n['basse']} basse{a_repondre}"
         if libelle == "Architect":
             archi = resultat["architecture"]
             return " · ".join(s.split(" (")[0] for s in archi.stack_technique[:4]) + f" · {len(archi.structure_modules)} modules"
@@ -1200,10 +1254,12 @@ def ancre_etape(libelle) -> str:
     return "etape-" + re.sub(r"[^a-z0-9]+", "-", _sans_accents(libelle)).strip("-")
 
 
-def _cartes(resultat, en_cours) -> str:
+def _cartes(resultat, en_cours, partie=None) -> str:
     """Une carte par etape, l'une sous l'autre. Une etape qui a un detail (user
     stories, plan de test, scenarios, erreurs...) s'ouvre d'un clic et le montre
-    juste en dessous ; une etape en echec ou a verifier s'ouvre toute seule."""
+    juste en dessous ; une etape en echec ou a verifier s'ouvre toute seule.
+    partie="haut" : seulement la carte Product Owner ; "bas" : toutes les autres
+    (dans « Run en cours », les questions du Product Owner s'affichent entre les deux)."""
     blocs = _blocs_par_etape(resultat) if resultat else []
     cartes = []
     for libelle, etat, detail in etats_des_etapes(resultat):
@@ -1240,6 +1296,7 @@ def _cartes(resultat, en_cours) -> str:
             f'padding:7px 14px">{entete}<span style="flex:none;font-size:13px;color:#4338CA;font-weight:600">'
             f'Voir le détail ▾</span></summary><div style="padding:0 14px 14px;border-top:1px solid #E5E7EB">'
             f'{contenu}</div></details>')
+    cartes = cartes[:1] if partie == "haut" else cartes[1:] if partie == "bas" else cartes
     return '<div style="display:flex;flex-direction:column;gap:6px">' + "".join(cartes) + "</div>"
 
 
@@ -1463,20 +1520,58 @@ def _details(resultat) -> str:
     return "".join(sections)
 
 
+FLECHE = '<span style="color:#9CA3AF;margin:0 3px">→</span>'
+_BARRE_PAUSE = '<span style="display:inline-block;width:3px;height:9px;margin:0 1.5px;background:#FFFFFF"></span>'
+ROND_ARRET = ('<span title="Le run s\'arrêtera ici" style="display:inline-flex;align-items:center;justify-content:center;'
+              'width:22px;height:22px;margin:0 4px;border-radius:50%;background:#B91C1C;vertical-align:middle">'
+              + _BARRE_PAUSE * 2 + '</span>')
+
+
+def _apres_quelle_etape(resultat):
+    """Noeud apres lequel le run qui tourne s'arretera (None si aucun arret demande)."""
+    id_run = (resultat or {}).get("id_run")
+    if not (resultat or {}).get("_en_cours") or not _est_le_run_qui_tourne(id_run) or not arret_demande(id_run):
+        return None
+    cible = arret_cible(id_run)
+    if cible:
+        return cible
+    etats = etats_des_etapes(resultat)
+    return next((noeud for (noeud, _, _), (_, etat, _) in zip(ETAPES_BARRE, etats) if etat == "en_cours"), None)
+
+
 def _puces_etapes(resultat) -> str:
-    puces = []
-    for libelle, etat, detail in etats_des_etapes(resultat):
+    """La barre d'etapes. Pendant le run qui tourne, l'etape en cours et les suivantes
+    (sauf la derniere) se cliquent : point d'arret juste apres (rond rouge ⏸)."""
+    id_run = (resultat or {}).get("id_run")
+    cliquable = bool((resultat or {}).get("_en_cours")) and _est_le_run_qui_tourne(id_run)
+    arret_apres = _apres_quelle_etape(resultat)
+    morceaux = []
+    etats = etats_des_etapes(resultat)
+    for i, ((noeud, _, _), (libelle, etat, detail)) in enumerate(zip(ETAPES_BARRE, etats)):
         fond, bord, texte, icone = STYLES_ETAT[etat]
         suffixe = f" · {detail}" if detail else ""
-        puces.append(
-            f'<a href="#{ancre_etape(libelle)}" style="display:inline-block;margin:3px 0;padding:5px 9px;'
+        point = cliquable and etat in ("en_cours", "attente") and i < len(ETAPES_BARRE) - 1
+        attributs = (f' data-point-arret="{noeud}" title="Clique pour arrêter le run juste après cette étape"'
+                     if point else "")
+        morceaux.append(
+            f'<a href="#{ancre_etape(libelle)}"{attributs} style="display:inline-block;margin:3px 0;padding:5px 9px;'
             f'border-radius:8px;border:1.5px solid {bord};background:{fond};color:{texte};font-weight:600;'
-            f'font-size:12.5px;text-decoration:none">{icone}{_e(libelle)}{_e(suffixe)}</a>')
-    return '<span style="color:#9CA3AF;margin:0 3px">→</span>'.join(puces)
+            f'font-size:12.5px;text-decoration:none;cursor:{"pointer" if point else "default"}">'
+            f'{icone}{_e(libelle)}{_e(suffixe)}</a>')
+        if i < len(ETAPES_BARRE) - 1:
+            morceaux.append(ROND_ARRET if noeud == arret_apres else FLECHE)
+    return "".join(morceaux)
 
 
-def vue_run(resultat, avec_chrono=False) -> str:
-    """Tout un run en HTML : statut, barre d'etapes, « en ce moment », chiffres, cartes, detail."""
+def vue_run(resultat, avec_chrono=False, partie=None) -> str:
+    """Tout un run en HTML : statut, barre d'etapes, « en ce moment », chiffres, cartes, detail.
+    partie="haut" : jusqu'a la carte Product Owner comprise ; "bas" : les cartes suivantes
+    et les liens (« Run en cours » place les questions du Product Owner entre les deux)."""
+    if partie == "bas":
+        if not resultat:
+            return ""
+        return (f"{_cartes(resultat, statut_du_run(resultat) == 'EN COURS', 'bas')}"
+                f'<div style="margin-top:10px">{liens_application(resultat)}</div>')
     if not resultat:
         return ('<div style="border:1px dashed #D1D5DB;border-radius:12px;padding:28px;text-align:center;'
                 'color:#6B7280;font-size:15px">Aucun run en cours. Lance un projet dans « Nouveau projet », '
@@ -1509,8 +1604,8 @@ def vue_run(resultat, avec_chrono=False) -> str:
         f"</div>{_chiffres(resultat)}"
         '<div style="font-size:13px;color:#4B5563;margin:4px 0 8px">Clique sur une étape pour voir son détail '
         'juste en dessous (user stories, plan de test, fichiers, scénarios, erreurs…).</div>'
-        f"{_cartes(resultat, en_cours)}"
-        f'<div style="margin-top:10px">{liens_application(resultat)}</div>')
+        f"{_cartes(resultat, en_cours, partie)}"
+        + ("" if partie == "haut" else f'<div style="margin-top:10px">{liens_application(resultat)}</div>'))
 
 
 def alerte_depuis_texte(texte) -> str:
@@ -1546,8 +1641,7 @@ def choix_de_relance(id_run) -> list[str]:
         return etapes  # termine sans plantage : rien a reprendre
     if not suivante:
         return etapes
-    nom = next((libelle for libelle, noeud in ETAPES_REJOUABLES.items() if noeud == suivante[0]), suivante[0])
-    return [f"{REPRISE} ({nom})"] + etapes
+    return [f"{REPRISE} ({_libelle_etape(suivante[0])})"] + etapes
 
 
 def _etape_du_choix(choix) -> str:
@@ -1781,29 +1875,84 @@ COULEURS_FILE = {EN_ATTENTE: ("#F1F5F9", "#475569"), EN_COURS: ("#FFF7ED", "#C24
                  A_APPROUVER: ("#FFF7ED", "#C2410C"), ARRETE_MAIN: ("#FFF7ED", "#C2410C")}
 
 
-def vue_file() -> str:
+# Ordre d'affichage : ce qui demande une action d'abord, l'historique ensuite
+ORDRE_FILE = [EN_COURS, A_APPROUVER, ARRETE_MAIN, ARRETE_MACHINE, EN_ATTENTE, ECHEC, TERMINE, REMIS]
+LIBELLES_FILE = {EN_COURS: "EN COURS", A_APPROUVER: "À APPROUVER", ARRETE_MAIN: "ARRÊTÉ", ARRETE_MACHINE: "ARRÊTÉ (MACHINE)",
+                 EN_ATTENTE: "EN ATTENTE", ECHEC: "EN ÉCHEC", TERMINE: "TERMINÉ", REMIS: "REMIS DANS LA FILE"}
+
+
+def resume_file() -> str:
+    """Titre de la barre repliee : etat de la file et nombre de projets par statut."""
     elements = FILE.copie()
-    if FILE.en_pause:
-        etat = (f'<div style="color:#991B1B;margin:6px 0">⏸ En pause : {_e(FILE.raison_pause)}<br>'
-                f'<b>A faire :</b> {_e(conseil(FILE.raison_pause))}, puis clique sur « Reprendre la file ».</div>')
-    elif any(e.statut in (EN_ATTENTE, EN_COURS) for e in elements):
-        etat = '<div style="color:#047857;margin:6px 0">▶ En marche : les projets passent l\'un apres l\'autre.</div>'
-    elif elements:
-        etat = ('<div style="color:#6B7280;margin:6px 0">Rien en attente : tous les projets sont passes. '
-                'Un projet en echec peut etre remis dans la file avec « Remettre dans la file ».</div>')
+    if not elements:
+        return "File d'attente · vide"
+    n = lambda *statuts: sum(1 for e in elements if e.statut in statuts)
+    morceaux = [("⏸ En pause" if FILE.en_pause else "▶ En marche")]
+    for nombre, mot in ((n(EN_COURS), "en cours"), (n(A_APPROUVER), "à approuver"),
+                        (n(ARRETE_MAIN, ARRETE_MACHINE), "arrêté(s)"), (n(EN_ATTENTE), "en attente"),
+                        (n(ECHEC), "en échec"), (n(TERMINE), "terminé(s)")):
+        if nombre:
+            morceaux.append(f"{nombre} {mot}")
+    return "File d'attente · " + " · ".join(morceaux)
+
+
+def _bouton_ligne(action, texte, couleur, titre="") -> str:
+    return (f'<button type="button" data-file-action="{action}" title="{_e(titre)}" style="min-height:32px;'
+            f'padding:0 12px;border-radius:8px;border:1px solid {couleur};background:#FFFFFF;color:{couleur};'
+            f'font:inherit;font-size:13px;font-weight:600;cursor:pointer">{texte}</button>')
+
+
+def vue_file() -> str:
+    """Contenu de la barre « File d'attente » : l'etat (et quoi faire si elle est en pause),
+    puis un projet par ligne avec son statut et son bouton (Retirer, Remettre dans la file)."""
+    elements = FILE.copie()
+    if FILE.en_pause and FILE.raison_pause == "mise en pause a la main":
+        etat = ('<div style="background:#FEF3C7;color:#92400E;border-radius:8px;padding:8px 12px;margin-bottom:8px">'
+                '<b>⏸ En pause :</b> le run en cours va jusqu\'au bout, mais le projet suivant ne démarrera pas '
+                'avant « Reprendre la file ».</div>')
+    elif FILE.en_pause:
+        etat = (f'<div style="background:#FEF3C7;color:#92400E;border-radius:8px;padding:8px 12px;margin-bottom:8px">'
+                f'<b>⏸ En pause :</b> {_e(FILE.raison_pause)}. <b>A faire :</b> {_e(conseil(FILE.raison_pause))}, '
+                'puis clique sur « Reprendre la file ».</div>')
+    elif not elements:
+        etat = ('<div style="color:#6B7280">Vide. Remplis « Nouveau projet », puis clique sur « Ajouter a la file '
+                'd\'attente » : tu peux en ajouter plusieurs, ils passeront l\'un après l\'autre.</div>')
     else:
-        etat = ('<div style="color:#6B7280;margin:6px 0">Vide. Remplis « Nouveau projet », puis clique sur '
-                '« Ajouter a la file d\'attente » : tu peux en ajouter plusieurs.</div>')
-    lignes = ""
-    for element in elements:
+        etat = ""
+    position, lignes = 0, ""
+    for element in sorted(elements, key=lambda e: (ORDRE_FILE.index(e.statut) if e.statut in ORDRE_FILE else 99,
+                                                   e.numero)):
         fond, couleur = COULEURS_FILE.get(element.statut, ("#F1F5F9", "#475569"))
-        detail = f" · {_e(element.message)}" if element.message else ""
-        ident = f' <span style="color:#9CA3AF;font-size:12px">{_e(element.id_run)}</span>' if element.id_run else ""
-        lignes += (f'<li style="margin:4px 0">{_e(element.titre)}{ident} '
-                   f'{_puce(element.statut, fond, couleur)}<span style="font-size:13px;color:#4B5563">{detail}</span></li>')
-    liste = f'<ol style="margin:4px 0 0 18px">{lignes}</ol>' if lignes else ""
-    return ('<div style="border:1px solid #E5E7EB;border-radius:12px;padding:12px 16px;background:#FFFFFF;'
-            f'margin-top:10px"><b>File d\'attente</b> ({len(elements)}){etat}{liste}</div>')
+        if element.statut == EN_ATTENTE:
+            position += 1
+        rang = str(position) if element.statut == EN_ATTENTE else ""
+        if element.statut == EN_ATTENTE:
+            action = _bouton_ligne(f"retirer:{element.numero}", "Retirer", "#6B7280", "Sortir ce projet de la file")
+        elif element.statut == ECHEC:
+            action = _bouton_ligne(f"remettre:{element.numero}", "↻ Remettre dans la file", "#1F49C7", info_remettre())
+        else:
+            action = ""
+        ident = f'<div style="color:#9CA3AF;font-size:12px">{_e(element.id_run)}</div>' if element.id_run else ""
+        lignes += (
+            '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 10px;'
+            'border:1px solid #EEEEE8;border-radius:10px">'
+            f'<span style="width:20px;color:#6B7280;font-size:13px">{rang}</span>'
+            f'<div style="min-width:200px"><b style="font-size:14px">{_e(element.titre)}</b>{ident}</div>'
+            f'{_puce(LIBELLES_FILE.get(element.statut, element.statut), fond, couleur)}'
+            f'<span style="flex:1;min-width:160px;font-size:13px;color:#4B5563">{_e(element.message)}</span>'
+            f'{action}</div>')
+    liste = f'<div style="display:flex;flex-direction:column;gap:6px">{lignes}</div>' if lignes else ""
+    return f"{etat}{liste}"
+
+
+def controles_file():
+    """Sorties : barre (titre), contenu, bouton pause/reprise, bouton « Vider la file… »."""
+    attente = any(e.statut == EN_ATTENTE for e in FILE.copie())
+    a_reprendre = FILE.en_pause or any(e.statut in (ARRETE_MAIN, ARRETE_MACHINE) for e in FILE.copie())
+    return (gr.update(label=resume_file()), vue_file(),
+            gr.update(value="▶ Reprendre la file" if a_reprendre else "⏸ Mettre la file en pause",
+                      variant="primary" if a_reprendre else "secondary"),
+            gr.update(visible=attente))
 
 
 def ajouter_a_la_file(titre, description, utilisateurs, fonctionnalites, structure):
@@ -2023,10 +2172,12 @@ def ouvrir_relecture(id_run):
 
 def questions_pour(resultat):
     """« Run en cours » : les questions du Product Owner (un choix par question) et le
-    bouton pour approuver. Sorties : bloc, texte, MAX_QUESTIONS choix, bouton."""
+    bouton pour approuver. Le bloc reste replie : le bouton « Repondre aux questions »,
+    juste sous la carte Product Owner, l'ouvre. Sorties : bloc, texte, MAX_QUESTIONS
+    choix, bouton « Valider », bouton « Repondre »."""
     if not _en_attente(resultat):
         return (gr.update(visible=False), "", *(gr.update(visible=False) for _ in range(MAX_QUESTIONS)),
-                gr.update())
+                gr.update(), gr.update(visible=False))
     questions = (getattr(resultat.get("user_stories"), "questions", None) or [])[:MAX_QUESTIONS]
     choix = []
     for q in questions:
@@ -2043,7 +2194,19 @@ def questions_pour(resultat):
         texte = ("**Aucune question : les user stories suivent ta demande.** Relis-les dans la carte "
                  "« Product Owner », puis continue.")
         bouton = "Approuver et continuer"
-    return gr.update(visible=True), texte, *choix, gr.update(value=bouton)
+    ouvrir = (f"Répondre aux {len(questions)} question(s) du Product Owner ▾" if questions
+              else "Relire et approuver les user stories ▾")
+    return gr.update(visible=False), texte, *choix, gr.update(value=bouton), gr.update(visible=True, value=ouvrir)
+
+
+def ouvrir_questions():
+    """« Repondre aux questions » : les questions s'ouvrent sous la carte Product Owner."""
+    return gr.update(visible=True), gr.update(visible=False)
+
+
+def replier_questions():
+    """« Replier » : les questions se referment, le bouton revient."""
+    return gr.update(visible=False), gr.update(visible=True)
 
 
 def precisions_depuis_reponses(questions, reponses) -> str:
@@ -2104,70 +2267,148 @@ def aucun_scenario(analyse_dict):
             None, *_boutons_scenarios(None))
 
 
-def reprendre_la_file():
-    FILE.reprendre()
-    return vue_file()
-
-
-def mettre_la_file_en_pause():
-    FILE.mettre_en_pause()
-    return vue_file()
+def basculer_pause_file():
+    """Un seul bouton : met la file en pause, ou la reprend (et reprend un run arrete)."""
+    if FILE.en_pause or any(e.statut in (ARRETE_MAIN, ARRETE_MACHINE) for e in FILE.copie()):
+        FILE.reprendre()
+    else:
+        FILE.mettre_en_pause()
+    return controles_file()
 
 
 def vider_la_file():
+    """« Oui, vider » : retire les projets en attente et efface les termines de la liste."""
     FILE.vider()
     FILE.retirer_les_termines()
-    return vue_file()
+    return controles_file()
 
 
-def choix_des_echecs() -> list[str]:
-    """Projets en echec de la file, pour la liste « Remettre dans la file »."""
-    return [f"n° {e.numero} · {e.titre}" for e in FILE.echecs()]
+def rafraichir_file():
+    """Toutes les 5 s : la barre « File d'attente » (titre, contenu, boutons)."""
+    return controles_file()
 
 
-def liste_des_echecs(choix_affiches):
-    """Mise a jour de la liste seulement si elle a change (sinon le choix en cours serait perdu).
-    Sorties : liste, choix affiches."""
-    choix = choix_des_echecs()
-    if choix == (choix_affiches or []):
-        return gr.update(), choix
-    return gr.update(choices=choix, value=choix[0] if choix else None, interactive=bool(choix)), choix
+def action_file(valeur):
+    """Bouton d'une ligne de la file (envoye par le JavaScript) : « retirer:<n> » ou
+    « remettre:<n> »."""
+    action, _, numero = (valeur or "").partition(":")
+    if numero.isdigit():
+        if action == "retirer":
+            FILE.retirer(int(numero))
+        elif action == "remettre":
+            FILE.remettre(int(numero))
+    return controles_file()
 
 
-def rafraichir_file(choix_affiches):
-    """Toutes les 5 s. Sorties : vue de la file, liste des echecs, choix affiches."""
-    return (vue_file(), *liste_des_echecs(choix_affiches))
+# --- Arreter et reprendre un run depuis « Run en cours » ---
+# Liste « S'arreter apres l'etape » + bouton « Programmer l'arret », ou clic sur une
+# etape de la barre (rond rouge ⏸). Une fois arrete : « Reprendre a ... » + confirmation.
+
+def _libelle_barre(noeud) -> str:
+    return next((libelle for n, libelle, _ in ETAPES_BARRE if n == noeud), noeud or "")
 
 
-def remettre_dans_la_file(choix, choix_affiches):
-    """Bouton « Remettre dans la file ». Sorties : vue de la file, liste des echecs, choix affiches."""
-    numero = re.match(r"n° (\d+)", choix or "")
-    if numero:
-        FILE.remettre(int(numero.group(1)))
-    return rafraichir_file(None)
+def _etapes_ou_arreter(resultat) -> list[str]:
+    """Etapes apres lesquelles on peut encore s'arreter : celle en cours et les suivantes,
+    sauf la derniere (apres elle, le run est fini)."""
+    etats = etats_des_etapes(_etat_pour_le_suivi(resultat))
+    return [libelle for i, (libelle, etat, _) in enumerate(etats)
+            if etat in ("en_cours", "attente") and i < len(ETAPES_BARRE) - 1]
 
 
-# --- Arreter un run apres l'etape en cours ---
-
-def bouton_arret():
-    """Le bouton d'arret, visible pendant un run (des que son ID est connu)."""
+def controle_arret(resultat, choix=None, choix_affiches=None, valeur_voulue=None):
+    """Barre « S'arreter apres l'etape » : visible pendant un run (des que son ID est
+    connu). Sorties : barre, liste, bouton, liste des choix affiches (pour ne pas
+    redessiner la liste quand rien n'a change : elle se refermerait sous la souris)."""
     run = _run_actif
     if not run_en_cours() or not run.id_run:
-        return gr.update(visible=False)
+        return gr.update(visible=False), gr.update(), gr.update(), choix_affiches
+    choix_possibles = _etapes_ou_arreter(resultat)
     if arret_demande(run.id_run):
-        return gr.update(visible=True, variant="secondary",
-                         value="Arrêt demandé — cliquer pour l'annuler (le run s'arrêtera à la fin de l'étape en cours)")
-    return gr.update(visible=True, variant="stop", value="Arrêter après l'étape en cours")
+        cible = arret_cible(run.id_run)
+        valeur = _libelle_barre(cible) if cible else (choix_possibles[0] if choix_possibles else None)
+        bouton = gr.update(value="✕ Annuler l'arrêt", variant="secondary")
+    else:
+        voulue = valeur_voulue or choix
+        valeur = voulue if voulue in choix_possibles else (choix_possibles[0] if choix_possibles else None)
+        bouton = gr.update(value="⏸ Programmer l'arrêt", variant="stop")
+    if choix_possibles == choix_affiches and valeur == choix:
+        liste = gr.update()
+    else:
+        liste = gr.update(choices=choix_possibles, value=valeur)
+    return gr.update(visible=True), liste, bouton, choix_possibles
 
 
-def basculer_arret(resultat):
-    """Clic : demande l'arret du run qui tourne, ou annule la demande.
-    Sorties : bouton, suivi."""
+def _noeud_du_libelle(libelle):
+    return next((n for n, l, _ in ETAPES_BARRE if l == libelle), None)
+
+
+def _programmer(resultat, libelle):
+    """Arret apres l'etape libelle (None = l'etape en cours)."""
     run = _run_actif
-    if run_en_cours() and run.id_run:
-        (annuler_arret if arret_demande(run.id_run) else demander_arret)(run.id_run)
-        return bouton_arret(), vue_run(_etat_pour_le_suivi(resultat), avec_chrono=True)
-    return bouton_arret(), gr.update()
+    choix_possibles = _etapes_ou_arreter(resultat)
+    en_cours = choix_possibles[0] if choix_possibles else None
+    demander_arret(run.id_run, None if libelle in (None, en_cours) else _noeud_du_libelle(libelle))
+
+
+def basculer_arret(resultat, choix, choix_affiches):
+    """« Programmer l'arret » / « Annuler l'arret ». Sorties : barre, liste, bouton, choix
+    affiches, suivi (haut et bas)."""
+    run = _run_actif
+    if not (run_en_cours() and run.id_run):
+        return (*controle_arret(resultat, choix, choix_affiches), gr.update(), gr.update())
+    if arret_demande(run.id_run):
+        annuler_arret(run.id_run)
+    else:
+        _programmer(resultat, choix)
+    return (*controle_arret(resultat, choix, choix_affiches), *vue_suivi(resultat))
+
+
+def changer_etape_arret(resultat, choix, choix_affiches):
+    """Autre etape choisie dans la liste alors qu'un arret est programme : il se deplace."""
+    run = _run_actif
+    if run_en_cours() and run.id_run and arret_demande(run.id_run) and choix:
+        _programmer(resultat, choix)
+        return (*controle_arret(resultat, choix, choix_affiches), *vue_suivi(resultat))
+    return (*controle_arret(resultat, choix, choix_affiches), gr.update(), gr.update())
+
+
+def point_d_arret(valeur, resultat, choix, choix_affiches):
+    """Clic sur une etape de la barre : arret juste apres elle ; un nouveau clic sur la
+    meme etape retire l'arret."""
+    run = _run_actif
+    noeud = (valeur or "").split("|")[0]
+    libelle = _libelle_barre(noeud)
+    if not (run_en_cours() and run.id_run) or libelle not in _etapes_ou_arreter(resultat):
+        return (*controle_arret(resultat, choix, choix_affiches), gr.update(), gr.update())
+    if arret_demande(run.id_run) and _apres_quelle_etape(dict(_etat_pour_le_suivi(resultat) or {},
+                                                              id_run=run.id_run, _en_cours="oui")) == noeud:
+        annuler_arret(run.id_run)
+    else:
+        _programmer(resultat, libelle)
+    return (*controle_arret(resultat, choix, choix_affiches, valeur_voulue=libelle), *vue_suivi(resultat))
+
+
+def reprise_pour(resultat):
+    """« Run en cours » : bouton « Reprendre a ... » pour un run arrete (a la demande,
+    plantage, probleme machine), si output/ est toujours le sien. Sorties : ligne,
+    bouton, confirmation."""
+    cache = gr.update(visible=False)
+    id_run = (resultat or {}).get("id_run")
+    if run_en_cours() or not id_run or resultat.get("_en_cours") or _en_attente(resultat) or run_archive(resultat):
+        return cache, gr.update(), cache
+    choix = choix_de_relance(id_run)
+    if not choix or not choix[0].startswith(REPRISE):
+        return cache, gr.update(), cache
+    return gr.update(visible=True), gr.update(value=f"▶ Reprendre à « {_etape_du_choix(choix[0])} »"), cache
+
+
+def reprendre_depuis_le_suivi(resultat, sections_choisies):
+    """« Confirmer la reprise » dans « Run en cours » : comme Relancer « La ou il s'est
+    arrete » dans « Runs existants »."""
+    id_run = (resultat or {}).get("id_run", "")
+    choix = choix_de_relance(id_run)
+    yield from relancer_pipeline(id_run, choix[0] if choix else "", sections_choisies)
 
 
 # --- Relance annoncee et confirmee ---
@@ -2330,15 +2571,19 @@ def actions_du_run_choisi(texte_id, choix, avec_desarmer=False):
 
 
 def vue_suivi(resultat):
-    return vue_run(_etat_pour_le_suivi(resultat), avec_chrono=True)
+    """« Run en cours » : le haut (jusqu'a la carte Product Owner) et le bas (les autres
+    cartes) ; les questions du Product Owner s'affichent entre les deux."""
+    etat = _etat_pour_le_suivi(resultat)
+    return vue_run(etat, avec_chrono=True, partie="haut"), vue_run(etat, partie="bas")
 
 
-def rafraichir_suivi(resultat):
-    """Toutes les 5 s : le chronometre, le point orange de l'onglet et le bouton d'arret."""
+def rafraichir_suivi(resultat, choix=None, choix_affiches=None):
+    """Toutes les 5 s : le chronometre, le point orange de l'onglet et la barre d'arret."""
+    controle = controle_arret(resultat, choix, choix_affiches)
     if run_en_cours():
-        return (vue_run(_etat_pour_le_suivi(resultat), avec_chrono=True), gr.update(label="Run en cours ●"),
-                bouton_arret())
-    return gr.update(), gr.update(label="Run en cours"), bouton_arret()
+        haut, bas = vue_suivi(resultat)
+        return haut, gr.update(label="Run en cours ●"), *controle, bas
+    return gr.update(), gr.update(label="Run en cours"), *controle, gr.update()
 
 
 def apres_changement_du_run(resultat, filtre="Tous", recherche=""):
@@ -2393,26 +2638,47 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
 
         with gr.Tab("Run en cours", id="en_cours") as onglet_en_cours:
             alerte = gr.HTML()
-            with gr.Row():
-                # Visible pendant un run : l'etape en cours se termine, la suivante ne demarre pas
-                bouton_arreter = gr.Button("Arrêter après l'étape en cours", variant="stop", size="sm",
-                                           visible=False, scale=0, min_width=320)
-            suivi = gr.HTML(vue_run(None))
-            with gr.Column(visible=False, elem_classes="carte") as bloc_questions:
-                texte_questions = gr.Markdown()
-                choix_questions = [gr.Radio(choices=[], visible=False) for _ in range(MAX_QUESTIONS)]
-                bouton_valider_reponses = gr.Button("Valider mes réponses et continuer", variant="primary")
-            bloc_file = gr.HTML(vue_file())
-            with gr.Row():
-                bouton_reprendre_file = gr.Button("Reprendre la file", size="sm")
-                bouton_pause_file = gr.Button("Mettre en pause", size="sm")
-                bouton_vider_file = gr.Button("Vider la file", size="sm")
-            with gr.Row(equal_height=True):
-                liste_echecs = gr.Dropdown(choices=choix_des_echecs(), label="Projet en echec", scale=3,
-                                           info=info_remettre(),
-                                           value=(choix_des_echecs() or [None])[0], interactive=bool(choix_des_echecs()))
-                bouton_remettre = gr.Button("Remettre dans la file", size="sm", scale=1)
-            echecs_affiches = gr.State(choix_des_echecs())
+            # File d'attente : une ligne repliee (etat + nombre de projets par statut), un clic l'ouvre
+            with gr.Accordion(resume_file(), open=False, elem_classes="carte") as accordeon_file:
+                with gr.Row():
+                    bouton_pause_file = gr.Button("⏸ Mettre la file en pause", size="sm", scale=0, min_width=230)
+                    bouton_vider_file = gr.Button("Vider la file…", size="sm", scale=0, min_width=150)
+                with gr.Row(visible=False) as ligne_confirmer_vider:
+                    gr.Markdown("**Retirer les projets en attente** (et effacer les terminés de la liste) ?")
+                    bouton_confirmer_vider = gr.Button("Oui, vider", variant="stop", size="sm", scale=0, min_width=120)
+                    bouton_annuler_vider = gr.Button("Annuler", size="sm", scale=0, min_width=120)
+                bloc_file = gr.HTML(vue_file())
+                action_file_cachee = gr.Textbox(elem_id="action-file", show_label=False, container=False)
+                bouton_action_file = gr.Button("action file", elem_id="bouton-action-file")
+            # Pendant un run : s'arreter apres une etape (liste, ou clic sur la barre d'etapes)
+            with gr.Row(visible=False, elem_classes=["carte", "barre-arret"]) as ligne_arret:
+                liste_arret = gr.Dropdown(choices=[], label="S'arrêter après l'étape", scale=3,
+                                          info="Ou clique sur une étape de la barre ci-dessous : un rond rouge ⏸ "
+                                               "marque où le run s'arrêtera. Rien de ce qui est fait n'est perdu.")
+                bouton_arreter = gr.Button("⏸ Programmer l'arrêt", variant="stop", scale=1)
+            choix_arret_affiches = gr.State(None)
+            point_arret = gr.Textbox(elem_id="point-arret", show_label=False, container=False)
+            bouton_point_arret = gr.Button("point d'arret", elem_id="bouton-point-arret")
+            # Run arrete : le reprendre ici, sans passer par « Runs existants »
+            with gr.Row(visible=False, elem_classes="carte") as ligne_reprise:
+                gr.Markdown("**Run arrêté.** Reprendre ne refait rien : il continue à l'étape indiquée.")
+                bouton_reprendre_run = gr.Button("▶ Reprendre", variant="primary")
+            with gr.Row(visible=False) as ligne_confirmer_reprise:
+                bouton_confirmer_reprise = gr.Button("▶ Confirmer la reprise", variant="primary")
+                bouton_annuler_reprise = gr.Button("Annuler")
+            with gr.Column(elem_classes="suivi-run"):
+                suivi = gr.HTML(vue_run(None, partie="haut"))
+                # Questions du Product Owner : repliees sous sa carte, un bouton les ouvre
+                bouton_repondre = gr.Button("Répondre aux questions du Product Owner ▾", variant="primary",
+                                            visible=False, elem_classes="sous-po")
+                with gr.Column(visible=False, elem_classes=["carte", "sous-po", "questions-po"]) as bloc_questions:
+                    texte_questions = gr.Markdown()
+                    choix_questions = [gr.Radio(choices=[], visible=False) for _ in range(MAX_QUESTIONS)]
+                    with gr.Row():
+                        bouton_valider_reponses = gr.Button("Valider mes réponses et continuer", variant="primary",
+                                                            scale=3)
+                        bouton_replier = gr.Button("Replier", scale=1)
+                suivi_bas = gr.HTML("")
             with gr.Accordion("Rapport detaille (texte brut)", open=False):
                 resultat_texte = gr.Textbox(show_label=False, lines=22)
 
@@ -2537,7 +2803,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                                         vue_choisie, liens, bouton_plan, etape_relance, bouton_relancer,
                                         *boutons_fichiers, panneau_run, bouton_nouveau_projet, galerie_captures])
     # Le suivi (onglet « Run en cours ») et l'historique suivent le run
-    resultat_state.change(fn=vue_suivi, inputs=resultat_state, outputs=suivi)
+    resultat_state.change(fn=vue_suivi, inputs=resultat_state, outputs=[suivi, suivi_bas])
     resultat_state.change(fn=apres_changement_du_run, inputs=[resultat_state, filtre_runs, recherche_runs],
                           outputs=[table_runs, ids_runs, etape_relance, bouton_relancer, id_affiche, vue_choisie]
                           ).then(fn=actions_du_run_choisi, inputs=[id_affiche, etape_relance],
@@ -2545,19 +2811,38 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                                           panneau_run, bouton_relire])
     resultat_texte.change(fn=alerte_depuis_texte, inputs=resultat_texte, outputs=alerte)
     minuteur = gr.Timer(5)
-    minuteur.tick(fn=rafraichir_suivi, inputs=resultat_state, outputs=[suivi, onglet_en_cours, bouton_arreter])
-    bouton_arreter.click(fn=basculer_arret, inputs=resultat_state, outputs=[bouton_arreter, suivi])
-    resultat_state.change(fn=bouton_arret, outputs=bouton_arreter)  # cache des la fin du run
-    minuteur.tick(fn=rafraichir_file, inputs=echecs_affiches, outputs=[bloc_file, liste_echecs, echecs_affiches])
+    entrees_arret = [resultat_state, liste_arret, choix_arret_affiches]
+    minuteur.tick(fn=rafraichir_suivi, inputs=entrees_arret,
+                  outputs=[suivi, onglet_en_cours, *[ligne_arret, liste_arret, bouton_arreter, choix_arret_affiches], suivi_bas])
+    bouton_arreter.click(fn=basculer_arret, inputs=entrees_arret, outputs=[*[ligne_arret, liste_arret, bouton_arreter, choix_arret_affiches], suivi, suivi_bas])
+    liste_arret.input(fn=changer_etape_arret, inputs=entrees_arret, outputs=[*[ligne_arret, liste_arret, bouton_arreter, choix_arret_affiches], suivi, suivi_bas])
+    bouton_point_arret.click(fn=point_d_arret, inputs=[point_arret, resultat_state, liste_arret, choix_arret_affiches],
+                             js="(point, ...reste) => [window.__autodevPoint || '', ...reste]",
+                             outputs=[*[ligne_arret, liste_arret, bouton_arreter, choix_arret_affiches], suivi, suivi_bas])
+    resultat_state.change(fn=controle_arret, inputs=entrees_arret, outputs=[ligne_arret, liste_arret, bouton_arreter, choix_arret_affiches])  # cache des la fin du run
+    # Reprendre un run arrete, depuis « Run en cours »
+    resultat_state.change(fn=reprise_pour, inputs=resultat_state,
+                          outputs=[ligne_reprise, bouton_reprendre_run, ligne_confirmer_reprise])
+    bouton_reprendre_run.click(fn=lambda: gr.update(visible=True), outputs=ligne_confirmer_reprise)
+    bouton_annuler_reprise.click(fn=lambda: gr.update(visible=False), outputs=ligne_confirmer_reprise)
+    bouton_confirmer_reprise.click(fn=lambda: (gr.update(visible=False), gr.update(visible=False)),
+                                   outputs=[ligne_confirmer_reprise, ligne_reprise])
+    bouton_confirmer_reprise.click(fn=reprendre_depuis_le_suivi, inputs=[resultat_state, sections_choisies],
+                                   outputs=sorties_run, concurrency_limit=None)
+    sorties_file = [accordeon_file, bloc_file, bouton_pause_file, bouton_vider_file]
+    minuteur.tick(fn=rafraichir_file, outputs=sorties_file)
     # File d'attente
     bouton_ajouter_file.click(
         fn=preparer_ajout_file, inputs=[*champs_formulaire, scenario_rempli], outputs=sorties_analyse,
-    ).then(fn=ajouter_si_pret, inputs=[besoin_pret, relire_stories], outputs=[message_file, bloc_file])
-    bouton_reprendre_file.click(fn=reprendre_la_file, outputs=bloc_file)
-    bouton_pause_file.click(fn=mettre_la_file_en_pause, outputs=bloc_file)
-    bouton_vider_file.click(fn=vider_la_file, outputs=bloc_file)
-    bouton_remettre.click(fn=remettre_dans_la_file, inputs=[liste_echecs, echecs_affiches],
-                          outputs=[bloc_file, liste_echecs, echecs_affiches])
+    ).then(fn=ajouter_si_pret, inputs=[besoin_pret, relire_stories], outputs=[message_file, bloc_file]
+    ).then(fn=controles_file, outputs=sorties_file)
+    bouton_pause_file.click(fn=basculer_pause_file, outputs=sorties_file)
+    bouton_vider_file.click(fn=lambda: gr.update(visible=True), outputs=ligne_confirmer_vider)
+    bouton_annuler_vider.click(fn=lambda: gr.update(visible=False), outputs=ligne_confirmer_vider)
+    bouton_confirmer_vider.click(fn=lambda: (*vider_la_file(), gr.update(visible=False)),
+                                 outputs=[*sorties_file, ligne_confirmer_vider])
+    bouton_action_file.click(fn=action_file, inputs=action_file_cachee,
+                             js="(valeur) => window.__autodevActionFile || ''", outputs=sorties_file)
     # Onglet « Runs existants »
     table_runs.select(
         fn=choisir_run, inputs=[ids_runs],
@@ -2590,7 +2875,10 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     id_affiche.change(fn=approbation_pour, inputs=id_affiche, outputs=bouton_relire)
     bouton_relire.click(fn=ouvrir_relecture, inputs=id_run, outputs=[resultat_state, onglets])
     resultat_state.change(fn=questions_pour, inputs=resultat_state,
-                          outputs=[bloc_questions, texte_questions, *choix_questions, bouton_valider_reponses])
+                          outputs=[bloc_questions, texte_questions, *choix_questions, bouton_valider_reponses,
+                                   bouton_repondre])
+    bouton_repondre.click(fn=ouvrir_questions, outputs=[bloc_questions, bouton_repondre])
+    bouton_replier.click(fn=replier_questions, outputs=[bloc_questions, bouton_repondre])
     bouton_valider_reponses.click(fn=valider_reponses, inputs=[resultat_state, sections_choisies, *choix_questions],
                                   outputs=sorties_run, concurrency_limit=None)
 

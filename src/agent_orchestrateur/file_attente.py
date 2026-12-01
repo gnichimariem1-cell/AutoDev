@@ -202,6 +202,17 @@ class FileAttente:
         self._demarrer_travailleur()
         return nouveau
 
+    def retirer(self, numero: int) -> bool:
+        """Retire un projet qui n'a pas encore commence ; renvoie False sinon."""
+        with self._verrou:
+            restants = [e for e in self.elements if not (e.numero == numero and e.statut == EN_ATTENTE)]
+            if len(restants) == len(self.elements):
+                return False
+            self.elements = restants
+            self._sauver()
+        logger.info("[File] projet n° %d retire de la file", numero)
+        return True
+
     def echecs(self) -> list[ElementFile]:
         with self._verrou:
             return [ElementFile(**asdict(e)) for e in self.elements if e.statut == ECHEC]

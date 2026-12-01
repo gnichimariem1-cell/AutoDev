@@ -45,7 +45,8 @@ def test_arret_demande_a_la_derniere_etape_ne_change_rien(agents):
 
 
 def test_bouton_arret_cache_sans_run():
-    assert app.bouton_arret()["visible"] is False
+    assert app.controle_arret(None)[0]["visible"] is False
+    assert app.reprise_pour(None)[0]["visible"] is False
 
 
 def test_barre_marque_l_etape_qui_n_a_pas_demarre():
@@ -85,3 +86,61 @@ def test_panneau_et_relire_a_jour_apres_approbation_puis_arret(agents):
     panneau, relire = sorties[-2], sorties[-1]
     assert "En attente" not in panneau and "Test Agent" in panneau
     assert relire["visible"] is False
+
+
+def test_arret_apres_une_etape_choisie(agents):
+    """« S'arreter apres l'etape » : le run continue jusqu'a l'etape choisie, puis s'arrete."""
+    evenements = []
+    for noeud, etat in executer_pipeline_en_direct(BESOIN):
+        evenements.append(noeud)
+        if noeud == "po":
+            demander_arret(etat["id_run"], apres="developer")
+    assert evenements[-2:] == ["developer", "arret"] and "architect" in evenements
+    assert etat["_interrompu"] == "qa_backend"
+    sorties = app.reprise_pour(etat_du_run(etat["id_run"]))
+    assert sorties[0]["visible"] is True and sorties[1]["value"] == "▶ Reprendre à « QA backend »"
+
+
+def test_barre_d_etapes_cliquable_et_rond_rouge(agents, monkeypatch):
+    from types import SimpleNamespace
+    resultat = None
+    for noeud, etat in executer_pipeline_en_direct(BESOIN):
+        if noeud == "architect":
+            resultat = dict(etat, _en_cours="test_agent")
+            break
+    id_run = resultat["id_run"]
+    monkeypatch.setattr(app, "_run_actif", SimpleNamespace(id_run=id_run, termine=False, debut=0, debut_etape=0))
+    monkeypatch.setattr(app, "run_en_cours", lambda: True)
+    barre = app._puces_etapes(resultat)
+    assert 'data-point-arret="test_agent"' in barre and 'data-point-arret="frontend"' in barre
+    assert 'data-point-arret="architect"' not in barre and 'data-point-arret="e2e"' not in barre
+    assert app.ROND_ARRET not in barre
+    demander_arret(id_run, apres="frontend")
+    barre = app._puces_etapes(resultat)
+    assert barre.count(app.ROND_ARRET) == 1
+    assert barre.index(app.ROND_ARRET) > barre.index("Frontend</a>") and barre.index(app.ROND_ARRET) < barre.index("QA Frontend</a>")
+    # La barre de controle suit : liste a partir de l'etape en cours, bouton « Annuler »
+    barre_arret, liste, bouton, _ = app.controle_arret(resultat)
+    assert liste["choices"][0] == "Test Agent" and liste["value"] == "Frontend"
+    assert bouton["value"] == "✕ Annuler l'arrêt"
+    # Clic sur la meme etape : l'arret est retire ; sur une autre : il se deplace
+    app.point_d_arret("frontend|1", resultat, "Frontend", None)
+    assert not orchestrateur.arret_demande(id_run)
+    sorties = app.point_d_arret("qa_backend|2", resultat, "Test Agent", None)
+    assert orchestrateur.arret_cible(id_run) == "qa_backend"
+    assert sorties[1]["value"] == "QA Backend"  # la liste suit le clic sur la barre
+    app.point_d_arret("test_agent|3", resultat, "QA Backend", None)  # l'etape en cours : arret a sa fin
+    assert orchestrateur.arret_demande(id_run) and orchestrateur.arret_cible(id_run) is None
+    orchestrateur.annuler_arret(id_run)
+
+
+def test_reprise_annonce_une_etape_de_correction_en_clair(monkeypatch):
+    monkeypatch.setattr(app, "point_de_reprise", lambda id_run: type("S", (), {"next": ("correction_frontend",)})())
+    assert app.choix_de_relance("run-x")[0] == "La ou il s'est arrete (Correction du frontend)"
+
+
+def test_arret_avant_une_correction_marque_le_controle():
+    etats = {libelle: (etat, detail) for libelle, etat, detail in app.etats_des_etapes(
+        {"succes": True, "_interrompu": "correction_frontend", "id_run": "x"})}
+    assert etats["QA Frontend"] == ("attention", "arrêt ici")
+    assert etats["Dockerization"][1] != "arrêt ici"

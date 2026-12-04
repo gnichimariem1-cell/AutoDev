@@ -104,11 +104,21 @@ class RapportQA(BaseModel):
     couverture_pct: float
     succes: bool
     erreurs: list[str] = []
+    # Controles du code apres pytest (ruff, bandit, architecture, user stories)
+    avertissements: list[str] = []
+    controles: list["ControleQA"] = []
 
 class SortieFrontend(BaseModel):
     """Sortie de l'Agent Frontend"""
     fichiers_generes: list[str]
     resume_technique: str
+
+class ControleQA(BaseModel):
+    """Un controle du QA, sans IA : son resultat et son detail (tableau « Controles »)"""
+    nom: str
+    resultat: Literal["ok", "echec", "avertissement", "non verifie"]
+    detail: str = ""
+    si_echec: str = ""  # bloquant : agent qui corrige ; vide : seulement signale
 
 class RapportQAFrontend(BaseModel):
     """Sortie de la verification QA du frontend"""
@@ -117,6 +127,7 @@ class RapportQAFrontend(BaseModel):
     erreurs: list[str] = []
     # Signales sans bloquer le run (ex : route d'API introuvable, Node absent)
     avertissements: list[str] = []
+    controles: list[ControleQA] = []
 
 class SortieDockerization(BaseModel):
     """Sortie du Dockerization Agent"""
@@ -194,3 +205,6 @@ class RapportE2E(BaseModel):
     remarque: str = ""
     # Tous les essais de ce run, dans l'ordre (le dernier est ce rapport)
     essais: list[EssaiE2E] = []
+
+
+RapportQA.model_rebuild()  # « ControleQA » est defini plus bas

@@ -25,6 +25,8 @@ from src.agent_dev.developer import generer_code, appliquer_corrections
 from src.agent_test.testeur import generer_plan_et_tests, reviser_tests, lire_tests, restaurer_tests
 from src.agent_frontend.frontend import generer_frontend, appliquer_corrections_frontend
 from src.agent_qa.qa import lancer_tests, lancer_tests_frontend, verifier_demarrage
+from src.agent_qa.controles_code import controler_code, retirer_imports_inutiles
+from src.common.schemas import ControleQA
 from src.agent_dockerization.dockerization import (
     generer_dockerisation, appliquer_corrections_dockerisation, nommer_projet_compose,
 )
@@ -171,12 +173,30 @@ def noeud_qa_backend(etat: EtatPipeline) -> dict:
     touches = restaurer_tests(etat["dossier_backend"], etat["tests_originaux"]) if etat.get("tests_originaux") else []
     # Experience « sans Test Agent » : aucun test de l'API, on verifie seulement que l'API se charge
     sans_tests = ordre_tests(etat) == "sans"
+    # Imports inutiles retires sans IA (ruff --fix) : les tests passent ensuite sur le code nettoye
+    retires = retirer_imports_inutiles(etat["dossier_backend"])
     rapport = verifier_demarrage(etat["dossier_backend"]) if sans_tests else lancer_tests(etat["dossier_backend"])
     if touches:
         logger.warning("[5/9] QA Agent backend : tests modifies par la correction, originaux restaures : %s", touches)
         rapport = rapport.model_copy(update={"succes": False, "erreurs": rapport.erreurs + [
             f"Les fichiers de tests ont ete modifies ({', '.join(touches)}) : ils ont ete restaures. "
             "Ne touche pas aux tests, corrige uniquement le code de l'application."]})
+    # Controles du code, sans IA : erreurs, code inutile, securite, architecture, user stories
+    controles, bloquants, avertissements = controler_code(
+        etat["dossier_backend"], etat.get("architecture"), etat.get("user_stories"),
+        None if sans_tests else etat.get("plan_tests"), retires)
+    total = rapport.tests_passes + rapport.tests_echoues
+    premier = (ControleQA(nom="Démarrage de l'API", resultat="ok" if rapport.succes else "echec",
+                          detail="from app.main import app" if rapport.succes else "l'API ne se charge pas",
+                          si_echec="Developer") if sans_tests else
+               ControleQA(nom="Tests pytest et couverture", resultat="ok" if rapport.succes else "echec",
+                          detail=f"{rapport.tests_passes} réussi(s), {rapport.tests_echoues} échec(s) sur {total} · "
+                                 f"couverture {rapport.couverture_pct:.0f} %", si_echec="Developer"))
+    rapport = rapport.model_copy(update={
+        "controles": [premier] + controles, "avertissements": avertissements,
+        "erreurs": rapport.erreurs + bloquants, "succes": rapport.succes and not bloquants})
+    if bloquants:
+        logger.warning("[5/9] QA Agent backend : controles du code en echec : %s", bloquants)
     if rapport.succes:
         logger.info("[5/9] QA Agent backend : OK (%d tests passes, couverture %.1f%%)",
                     rapport.tests_passes, rapport.couverture_pct)

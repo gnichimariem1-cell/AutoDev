@@ -196,3 +196,44 @@ def test_carte_qa_front_affiche_les_avertissements():
     assert app._resume_etape("QA Frontend", resultat) == "Contrôle statique · 1 fichiers vérifiés · 1 avertissement(s)"
     assert any(titre.startswith("Avertissements") for _, titre, _, _ in app._blocs_par_etape(resultat))
     assert "Avertissements (ne bloquent pas)" in app._section_qa_frontend(resultat)
+
+
+# --- Tableau « Controles » du QA Frontend, secrets dans le JavaScript ---
+
+@patch("src.agent_qa.qa.shutil.which", return_value=None)
+def test_qa_front_tableau_des_controles(_, tmp_path):
+    dossier = _front(tmp_path, {"index.html": '<script src="js/app.js"></script><label for="n">N</label><input id="n">'},
+                     js={"js/app.js": "const x = 1;"})
+    rapport = lancer_tests_frontend(dossier)
+    noms = [c.nom for c in rapport.controles]
+    assert noms == ["Pages présentes et non vides", "Syntaxe JavaScript", "Liens locaux", "Labels des champs",
+                    "Aucun secret dans le JavaScript"]
+    assert [c.resultat for c in rapport.controles] == ["ok", "non verifie", "ok", "ok", "ok"]
+    assert "1 lien(s)" in rapport.controles[2].detail and "1 champ(s)" in rapport.controles[3].detail
+
+
+@patch("src.agent_qa.qa.shutil.which", return_value=None)
+def test_qa_front_secret_dans_le_javascript_bloque(_, tmp_path):
+    dossier = _front(tmp_path, {"index.html": "<html></html>"},
+                     js={"js/api.js": "const API_KEY = 'sk-ant-abcdefghijklmnopqrstuvwxyz123';\nfetch('/x')",
+                         "js/ok.js": "const password = document.getElementById('mdp').value;"})
+    rapport = lancer_tests_frontend(dossier)
+    assert rapport.succes is False
+    assert rapport.erreurs == ["js/api.js ligne 1 : secret ecrit dans le code (cle, mot de passe ou jeton) : "
+                               "le lire depuis l'API, jamais dans le JavaScript"]
+    assert "sk-ant" not in rapport.erreurs[0]  # le secret n'est pas recopie
+    secret = next(c for c in rapport.controles if c.nom == "Aucun secret dans le JavaScript")
+    assert secret.resultat == "echec" and secret.si_echec == "Frontend"
+
+
+def test_carte_qa_front_avec_controles():
+    from src.agent_form import app
+    from src.common.schemas import ControleQA, RapportQAFrontend
+    resultat = {"rapport_frontend": RapportQAFrontend(fichiers_verifies=["index.html", "a.js"], succes=True, controles=[
+        ControleQA(nom="Liens locaux", resultat="ok", detail="3 lien(s)", si_echec="Frontend"),
+        ControleQA(nom="Routes de l'API appelées", resultat="avertissement", detail="js/a.js appelle /x")])}
+    assert app._resume_etape("QA Frontend", resultat) == ("1 contrôle(s) réussi(s) · 1 avertissement(s) · "
+                                                         "2 fichiers lus")
+    blocs = {titre: html for _, titre, _, html in app._blocs_par_etape(resultat)}
+    assert "bloque → Frontend" in blocs["Contrôles"] and "signalé" in blocs["Contrôles"]
+    assert "Fichiers lus" in blocs and "Avertissements (ne bloquent pas le run)" not in blocs

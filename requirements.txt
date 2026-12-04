@@ -2,11 +2,14 @@ gradio
 pydantic>=2
 requests
 fastapi
+opentelemetry-api<1.46
 uvicorn
 psycopg2-binary
 pytest
 pytest-cov
 pytest-json-report
+ruff
+bandit
 httpx
 playwright
 pytest-playwright

@@ -4,7 +4,7 @@ import subprocess
 import json
 import shutil
 from pathlib import Path
-from src.common.schemas import RapportQA, RapportQAFrontend
+from src.common.schemas import ControleQA, RapportQA, RapportQAFrontend
 from src.common.commandes_externes import problemes_securite_claude
 
 def _env_sans_ros() -> dict:
@@ -148,6 +148,13 @@ _APPELS_API = [
 _ROUTE_BACKEND = re.compile(r"""@\w+\.(?:get|post|put|patch|delete|api_route)\(\s*["']([^"']*)["']""")
 _PREFIXE_ROUTEUR = re.compile(r"""APIRouter\([^)]*prefix\s*=\s*["']([^"']*)["']""")
 MAX_AVERTISSEMENTS_ROUTES = 10
+# Secrets ecrits dans le JavaScript : visibles par tout visiteur de la page
+_SECRETS = [
+    re.compile(r"sk-(?:ant-)?[A-Za-z0-9_-]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"""(?i)\b(?:api[_-]?key|secret|password|mot_de_passe|token)\b["']?\s*[:=]\s*["'][^"'\s]{12,}["']"""),
+]
 
 
 def _attributs(texte: str) -> dict[str, str]:
@@ -168,6 +175,46 @@ def _lien_local_casse(page: Path, dossier: Path, cible: str) -> bool:
         return False
     fichier = (dossier / chemin.lstrip("/")) if chemin.startswith("/") else (page.parent / chemin)
     return not fichier.exists()
+
+
+def _compter_page(page: Path, dossier: Path) -> tuple[int, int]:
+    """Nombre de liens locaux et de champs de formulaire verifies dans une page."""
+    html = page.read_text(encoding="utf-8", errors="replace")
+    liens = champs = 0
+    for m in _BALISE.finditer(html):
+        balise, attributs = m.group(1).lower(), _attributs(m.group(2))
+        href = attributs.get("href", "")
+        cible = {"script": attributs.get("src"), "img": attributs.get("src"),
+                 "link": href if "stylesheet" in attributs.get("rel", "").lower() else None,
+                 "a": href if href.split("?")[0].split("#")[0].endswith(".html") else None}.get(balise)
+        if cible and not cible.strip().lower().startswith(_LIENS_EXTERNES):
+            liens += 1
+        if balise in ("select", "textarea") or (
+                balise == "input" and attributs.get("type", "text").lower() not in _TYPES_SANS_LABEL):
+            champs += 1
+    return liens, champs
+
+
+def _secrets(fichiers_js: list[Path], dossier: Path) -> list[str]:
+    """Cles, mots de passe ou jetons ecrits en clair dans le JavaScript (le secret n'est pas recopie)."""
+    erreurs = []
+    for fichier in fichiers_js:
+        texte = fichier.read_text(encoding="utf-8", errors="replace")
+        for motif in _SECRETS:
+            trouve = motif.search(texte)
+            if trouve:
+                ligne = texte.count("\n", 0, trouve.start()) + 1
+                erreurs.append(f"{fichier.relative_to(dossier).as_posix()} ligne {ligne} : secret ecrit dans le code "
+                               "(cle, mot de passe ou jeton) : le lire depuis l'API, jamais dans le JavaScript")
+                break
+    return erreurs
+
+
+def _controle(nom, erreurs, detail_ok, si_echec="Frontend") -> ControleQA:
+    if erreurs:
+        return ControleQA(nom=nom, resultat="echec", detail=" · ".join(erreurs[:3])
+                          + (f" (et {len(erreurs) - 3} autre(s))" if len(erreurs) > 3 else ""), si_echec=si_echec)
+    return ControleQA(nom=nom, resultat="ok", detail=detail_ok, si_echec=si_echec)
 
 
 def _controler_page(page: Path, dossier: Path) -> list[str]:
@@ -248,29 +295,33 @@ def _routes_inconnues(fichiers_js: list[Path], dossier: Path, dossier_backend: P
 
 
 def lancer_tests_frontend(dossier_code: str, dossier_backend: str | None = None) -> RapportQAFrontend:
-    """Controle statique du frontend genere (sans navigateur).
+    """Controle statique du frontend genere (sans navigateur ni IA). Chaque controle a sa
+    ligne dans le tableau « Controles ».
     Erreurs (renvoyees au Frontend Agent pour correction) : index.html manquant, page
     vide, syntaxe JavaScript (node --check), liens locaux casses (scripts, styles,
-    images, pages), champs de formulaire sans label.
+    images, pages), champs de formulaire sans label, secret ecrit dans le JavaScript.
     Avertissements (signales, ne bloquent pas) : Node absent, appels d'API sans route
     correspondante dans le backend."""
     dossier = Path(dossier_code)
-    erreurs, avertissements = [], []
+    avertissements = []
 
     index_html = dossier / "index.html"
-    if not index_html.exists():
-        erreurs.append(f"{index_html} est manquant.")
-
     pages = _fichiers_front(dossier, "*.html") if dossier.is_dir() else []
     fichiers_js = _fichiers_front(dossier, "*.js") if dossier.is_dir() else []
     fichiers_verifies = [str(index_html)] + [str(p) for p in pages if p != index_html] + [str(f) for f in fichiers_js]
 
+    e_pages = [] if index_html.exists() else [f"{index_html} est manquant."]
+    e_liens, e_labels, n_liens, n_champs = [], [], 0, 0
     for page in pages:
         if not page.read_text(encoding="utf-8", errors="replace").strip():
-            erreurs.append(f"{page.relative_to(dossier).as_posix()} est vide.")
+            e_pages.append(f"{page.relative_to(dossier).as_posix()} est vide.")
             continue
-        erreurs.extend(_controler_page(page, dossier))
+        for erreur in _controler_page(page, dossier):
+            (e_liens if "pointe vers" in erreur else e_labels).append(erreur)
+        liens, champs = _compter_page(page, dossier)
+        n_liens, n_champs = n_liens + liens, n_champs + champs
 
+    e_js = []
     node_bin = shutil.which("node")
     if node_bin:
         for fichier in fichiers_js:
@@ -279,16 +330,36 @@ def lancer_tests_frontend(dossier_code: str, dossier_backend: str | None = None)
                 capture_output=True, text=True,
             )
             if resultat.returncode != 0:
-                erreurs.append(f"{fichier} : {resultat.stderr.strip()}")
+                e_js.append(f"{fichier} : {resultat.stderr.strip()}")
     elif fichiers_js:
         avertissements.append("Node absent : la syntaxe JavaScript n'a pas ete verifiee.")
+    e_secrets = _secrets(fichiers_js, dossier)
 
+    routes = []
     if dossier_backend and Path(dossier_backend).is_dir():
-        avertissements.extend(_routes_inconnues(fichiers_js, dossier, Path(dossier_backend)))
+        routes = _routes_inconnues(fichiers_js, dossier, Path(dossier_backend))
+        avertissements.extend(routes)
+
+    controles = [
+        _controle("Pages présentes et non vides", e_pages,
+                  f"index.html présent · {len(pages)} page(s), aucune vide"),
+        (_controle("Syntaxe JavaScript", e_js, f"{len(fichiers_js)} fichier(s), node --check") if node_bin or not fichiers_js
+         else ControleQA(nom="Syntaxe JavaScript", resultat="non verifie", detail="Node absent : non vérifié",
+                         si_echec="Frontend")),
+        _controle("Liens locaux", e_liens, f"{n_liens} lien(s) (scripts, styles, images, pages), aucun cassé"),
+        _controle("Labels des champs", e_labels, f"{n_champs} champ(s), tous avec un label ou un aria-label"),
+        _controle("Aucun secret dans le JavaScript", e_secrets,
+                  f"aucune clé ni mot de passe écrit dans les {len(fichiers_js)} fichier(s) .js"),
+    ]
+    if dossier_backend and Path(dossier_backend).is_dir():
+        controles.append(ControleQA(nom="Routes de l'API appelées", resultat="avertissement" if routes else "ok",
+                                    detail=" · ".join(routes[:3]) if routes else "chaque appel correspond à une route du backend"))
+    erreurs = e_pages + e_liens + e_labels + e_js + e_secrets
 
     return RapportQAFrontend(
         fichiers_verifies=fichiers_verifies,
         succes=(len(erreurs) == 0),
         erreurs=erreurs,
         avertissements=avertissements,
+        controles=controles,
     )

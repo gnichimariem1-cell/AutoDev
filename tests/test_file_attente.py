@@ -330,3 +330,17 @@ def test_formulaire_refuse_le_projet_deja_dans_la_file(file_vue):
     app.ajouter_a_la_file("Inventaire", "Gestion de l'inventaire du labo", "membres", "ajouter, lister", "")
     message, _ = app.ajouter_a_la_file("Inventaire", "Gestion de l'inventaire du labo", "membres", "ajouter, lister", "")
     assert "deja dans la file" in message and len(file.copie()) == 1
+
+
+def test_bouton_effacer_les_termines(monkeypatch):
+    from src.agent_form import app
+    from src.agent_orchestrateur.file_attente import ElementFile, EN_ATTENTE, TERMINE
+    termine = ElementFile(numero=1, titre="A", besoin={}, statut=TERMINE)
+    attente = ElementFile(numero=2, titre="B", besoin={}, statut=EN_ATTENTE)
+    monkeypatch.setattr(app.FILE, "copie", lambda: [termine])
+    bouton = app.controles_file()[3]
+    assert bouton["visible"] is True and bouton["value"] == "Effacer les terminés…"
+    monkeypatch.setattr(app.FILE, "copie", lambda: [termine, attente])
+    assert app.controles_file()[3]["value"] == "Vider la file…"
+    monkeypatch.setattr(app.FILE, "copie", lambda: [])
+    assert app.controles_file()[3]["visible"] is False

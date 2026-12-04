@@ -181,6 +181,34 @@ def _section_frontend(resultat) -> str:
     )
 
 
+RESULTATS_CONTROLE = {"ok": ("✓ OK", "#15603A", ""), "echec": ("✗ ÉCHEC", "#991B1B", "#FEF2F2"),
+                      "avertissement": ("⚠ avertissement", "#92400E", "#FFFBEB"),
+                      "non verifie": ("○ non vérifié", "#6B7280", "#F9FAFB")}
+
+
+def _resume_controles(controles) -> str:
+    """« 4 contrôles réussis · 1 erreur · 1 avertissement » pour la ligne d'une carte QA."""
+    n = lambda r: sum(1 for c in controles if c.resultat == r)  # noqa: E731
+    morceaux = [f"{n('ok')} contrôle(s) réussi(s)"]
+    for cle, mot in (("echec", "en échec"), ("avertissement", "avertissement(s)"), ("non verifie", "non vérifié(s)")):
+        if n(cle):
+            morceaux.append(f"{n(cle)} {mot}")
+    return " · ".join(morceaux)
+
+
+def _tableau_controles(controles, style_table, style_th, style_td) -> str:
+    """Le tableau « Contrôles » d'un QA : contrôle, résultat, détail, ce qui se passe en cas d'échec."""
+    lignes = ""
+    for c in controles:
+        texte, couleur, fond = RESULTATS_CONTROLE.get(c.resultat, (c.resultat, "#374151", ""))
+        si_echec = f"bloque → {c.si_echec}" if c.si_echec else "signalé"
+        lignes += (f'<tr style="background:{fond}"><td {style_td}>{_e(c.nom)}</td>'
+                   f'<td {style_td}><b style="color:{couleur}">{texte}</b></td>'
+                   f"<td {style_td}>{_e(c.detail)}</td><td {style_td}>{si_echec}</td></tr>")
+    return (f"<table {style_table}><tr><th {style_th}>Contrôle</th><th {style_th}>Résultat</th>"
+            f"<th {style_th}>Détail</th><th {style_th}>Si échec</th></tr>{lignes}</table>")
+
+
 def _section_qa_frontend(resultat) -> str:
     rapport_fe = resultat.get("rapport_frontend")
     if not rapport_fe:
@@ -1215,12 +1243,17 @@ def _resume_etape(libelle, resultat) -> str:
             return f"{len(resultat['sortie_dev'].fichiers_generes)} fichiers générés"
         if libelle == "QA Backend":
             r = resultat["rapport_backend"]
-            return f"{r.tests_passes}/{r.tests_passes + r.tests_echoues} tests · couverture {r.couverture_pct:.1f} %"
+            texte = f"{r.tests_passes}/{r.tests_passes + r.tests_echoues} tests · couverture {r.couverture_pct:.1f} %"
+            autres = (getattr(r, "controles", None) or [])[1:]
+            return texte + (" · " + _resume_controles(autres) if autres else "")
         if libelle == "Frontend":
             return f"{len(resultat['sortie_frontend'].fichiers_generes)} fichiers générés"
         if libelle == "QA Frontend":
             r = resultat["rapport_frontend"]
             avertissements = getattr(r, "avertissements", None) or []
+            controles = getattr(r, "controles", None) or []
+            if controles:
+                return _resume_controles(controles) + f" · {len(r.fichiers_verifies)} fichiers lus"
             return ("Contrôle statique · " + f"{len(r.fichiers_verifies)} fichiers vérifiés"
                     + (f" · {len(r.erreurs)} erreur(s)" if r.erreurs else "")
                     + (f" · {len(avertissements)} avertissement(s)" if avertissements else ""))
@@ -1545,14 +1578,29 @@ def _blocs_par_etape(resultat) -> list[tuple[str, str, int, str]]:
                           f'<ul style="margin:0 0 0 18px;font-size:13px;columns:2 260px">{items}</ul>'))
     _fichiers("Developer", "Fichiers générés", getattr(resultat.get("sortie_dev"), "fichiers_generes", None))
     qa = resultat.get("rapport_backend")
-    if qa is not None:
+    if qa is not None and getattr(qa, "controles", None):
+        blocs.append(("QA Backend", "Contrôles", len(qa.controles),
+                      _tableau_controles(qa.controles, style_table, style_th, style_td)))
+    elif qa is not None:  # run d'avant le tableau des controles
         blocs.append(("QA Backend", "Résultat de pytest", qa.tests_passes + qa.tests_echoues,
                       f'<div style="font-size:13.5px">{qa.tests_passes} réussi(s), {qa.tests_echoues} en échec, '
                       f'couverture du code {qa.couverture_pct:.1f} %.</div>'))
     _fichiers("Frontend", "Fichiers générés", getattr(resultat.get("sortie_frontend"), "fichiers_generes", None))
-    _fichiers("QA Frontend", "Fichiers vérifiés", getattr(resultat.get("rapport_frontend"), "fichiers_verifies", None))
+    controles_front = getattr(resultat.get("rapport_frontend"), "controles", None) or []
+    if controles_front:
+        blocs.append(("QA Frontend", "Contrôles", len(controles_front),
+                      _tableau_controles(controles_front, style_table, style_th, style_td)))
+        fichiers_lus = getattr(resultat.get("rapport_frontend"), "fichiers_verifies", None) or []
+        if fichiers_lus:
+            items = "".join(f"<li><code>{_e(f)}</code></li>" for f in fichiers_lus[:200])
+            blocs.append(("QA Frontend", "Fichiers lus", len(fichiers_lus),
+                          f'<details style="font-size:13px"><summary style="cursor:pointer;color:#4338CA;'
+                          f'font-weight:600">Afficher ▾</summary><ul style="margin:6px 0 0 18px;columns:2 260px">'
+                          f"{items}</ul></details>"))
+    else:  # run d'avant le tableau des controles
+        _fichiers("QA Frontend", "Fichiers vérifiés", getattr(resultat.get("rapport_frontend"), "fichiers_verifies", None))
     avertissements_front = getattr(resultat.get("rapport_frontend"), "avertissements", None) or []
-    if avertissements_front:
+    if avertissements_front and not controles_front:
         items = "".join(f"<li>{_e(a)}</li>" for a in avertissements_front[:10])
         blocs.append(("QA Frontend", "Avertissements (ne bloquent pas le run)", len(avertissements_front),
                       '<div style="font-size:13px;color:#78350F;margin-bottom:4px">Signalés seulement : ils '
@@ -2203,11 +2251,13 @@ def vue_file() -> str:
 def controles_file():
     """Sorties : barre (titre), contenu, bouton pause/reprise, bouton « Vider la file… »."""
     attente = any(e.statut == EN_ATTENTE for e in FILE.copie())
+    termines = any(e.statut in (TERMINE, ECHEC, REMIS) for e in FILE.copie())
     a_reprendre = FILE.en_pause or any(e.statut in (ARRETE_MAIN, ARRETE_MACHINE) for e in FILE.copie())
     return (gr.update(label=resume_file()), vue_file(),
             gr.update(value="▶ Reprendre la file" if a_reprendre else "⏸ Mettre la file en pause",
                       variant="primary" if a_reprendre else "secondary"),
-            gr.update(visible=attente))
+            gr.update(visible=attente or termines,
+                      value="Vider la file…" if attente else "Effacer les terminés…"))
 
 
 def ajouter_a_la_file(titre, description, utilisateurs, fonctionnalites, structure):
@@ -3104,7 +3154,8 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                     bouton_pause_file = gr.Button("⏸ Mettre la file en pause", size="sm", scale=0, min_width=230)
                     bouton_vider_file = gr.Button("Vider la file…", size="sm", scale=0, min_width=150)
                 with gr.Row(visible=False) as ligne_confirmer_vider:
-                    gr.Markdown("**Retirer les projets en attente** (et effacer les terminés de la liste) ?")
+                    gr.Markdown("**Vider la file ?** Les projets en attente sont retirés, les terminés effacés de "
+                                "la liste. Ils restent tous dans « Runs existants ».")
                     bouton_confirmer_vider = gr.Button("Oui, vider", variant="stop", size="sm", scale=0, min_width=120)
                     bouton_annuler_vider = gr.Button("Annuler", size="sm", scale=0, min_width=120)
                 bloc_file = gr.HTML(vue_file())

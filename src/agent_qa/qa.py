@@ -22,9 +22,7 @@ def _env_sans_ros() -> dict:
     return env
 
 
-def lancer_tests(dossier_code: str) -> RapportQA:
-    env = _env_sans_ros()
-
+def _installer_dependances(dossier_code: str, env: dict) -> None:
     requirements = os.path.join(dossier_code, "requirements.txt")
     if os.path.exists(requirements):
         resultat_install = subprocess.run(
@@ -38,6 +36,33 @@ def lancer_tests(dossier_code: str) -> RapportQA:
                 f"stdout : {resultat_install.stdout[-2000:]}\n"
                 f"stderr : {resultat_install.stderr[-2000:]}"
             )
+
+
+def verifier_demarrage(dossier_code: str) -> RapportQA:
+    """Experience « sans Test Agent » : aucun test de l'API. Seul controle : l'application
+    se charge (`from app.main import app`, voir le contrat technique), et le controle de
+    securite des appels a claude."""
+    env = _env_sans_ros()
+    _installer_dependances(dossier_code, env)
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in [os.path.abspath(dossier_code), env.get("PYTHONPATH")] if p
+    )
+    # Comme dans les tests : pas de PostgreSQL ici, une base SQLite en memoire suffit au chargement
+    env.setdefault("DATABASE_URL", "sqlite://")
+    resultat = subprocess.run(
+        ["python", "-c", "from app.main import app"],
+        capture_output=True, text=True, env=env, cwd=dossier_code,
+    )
+    erreurs = []
+    if resultat.returncode != 0:
+        erreurs.append("L'API ne se charge pas (from app.main import app) :\n" + resultat.stderr[-2000:])
+    erreurs += problemes_securite_claude(dossier_code)
+    return RapportQA(tests_passes=0, tests_echoues=0, couverture_pct=0.0, succes=not erreurs, erreurs=erreurs)
+
+
+def lancer_tests(dossier_code: str) -> RapportQA:
+    env = _env_sans_ros()
+    _installer_dependances(dossier_code, env)
 
     # Le backend genere importe ses modules depuis sa racine (ex : `from app.main import app`)
     env["PYTHONPATH"] = os.pathsep.join(

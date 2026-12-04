@@ -109,13 +109,17 @@ def plan_en_markdown(plan: SortieTestAgent, titre_projet: str = "") -> str:
 def generer_plan_et_tests(user_stories: SortiePO, dossier_backend: str = "output/backend",
                           architecture: SortieArchitecte | None = None,
                           fichier_plan: str | None = None,
-                          besoin: BesoinUtilisateur | None = None) -> SortieTestAgent:
+                          besoin: BesoinUtilisateur | None = None, code_existe: bool = False,
+                          modification: str = "") -> SortieTestAgent:
     """Ecrit le plan de test et les tests pytest dans <dossier_backend>/tests/,
-    avant que le Developer n'ecrive le code."""
+    avant que le Developer n'ecrive le code. code_existe=True : experience « tests apres
+    le code » (onglet « Experience ») : le code est deja la, les tests restent ecrits
+    d'apres les user stories, pas d'apres ce que fait le code."""
     # Repart d'un dossier tests/ vide : apres un Rejouer, les tests de l'ancien plan
     # resteraient sinon a cote des nouveaux et casseraient la collecte pytest.
     dossier_tests = Path(dossier_backend, "tests")
-    if dossier_tests.exists():
+    # « Demander une modification » : les tests existants restent (ils verifient que rien n'est casse)
+    if dossier_tests.exists() and not modification:
         shutil.rmtree(dossier_tests)
     dossier_tests.mkdir(parents=True, exist_ok=True)
     bloc_architecture = ""
@@ -126,9 +130,26 @@ def generer_plan_et_tests(user_stories: SortiePO, dossier_backend: str = "output
             + "\n".join(f"- {m}" for m in architecture.structure_modules) + "\n\n"
         )
 
-    prompt = f"""Tu es un ingenieur de test. Le code du backend N'EXISTE PAS ENCORE : tu ecris les tests
+    if code_existe:
+        situation = f"""Tu es un ingenieur de test. Le code du backend EXISTE DEJA dans {dossier_backend}/ :
+un autre agent l'a ecrit. Ecris les tests d'apres les User Stories et le besoin (ce que
+l'application DOIT faire), pas d'apres ce que le code fait. Lis le code seulement pour connaitre
+les routes, les champs JSON et les codes de reponse choisis. Si le code ne fait pas ce qu'une
+User Story demande, ecris quand meme le test : il echouera et le code sera corrige.
+"""
+    else:
+        situation = """Tu es un ingenieur de test. Le code du backend N'EXISTE PAS ENCORE : tu ecris les tests
 AVANT le code (TDD). Un autre agent ecrira ensuite le code pour faire passer tes tests.
-
+"""
+    if modification:
+        situation = f"""{modification}Tu es un ingenieur de test. Le code du backend et ses tests existent deja dans
+{dossier_backend}/ et {dossier_backend}/tests/. Ecris AVANT la modification du code (TDD) les tests des user
+stories AJOUTEES ou MODIFIEES ci-dessus : ajoute de nouveaux fichiers de tests, ou adapte les tests qui
+verifient l'ancien comportement d'une user story modifiee ou supprimee. Ne touche pas aux autres tests.
+Numerote les nouveaux cas a la suite des cas existants (voir {dossier_backend}/PLAN_DE_TEST.md).
+Dans le JSON du plan, mets SEULEMENT les cas des user stories ajoutees ou modifiees (anciens adaptes et nouveaux).
+"""
+    prompt = f"""{situation}
 User Stories :
 {user_stories.model_dump_json(indent=2)}
 

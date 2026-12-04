@@ -10,7 +10,8 @@ from src.common.regles import bloc_regles
 CLAUDE_BIN = shutil.which("claude") or "claude"
 
 def generer_code(user_stories: SortiePO, dossier_sortie: str = "output/backend", architecture: SortieArchitecte | None = None,
-                 besoin: BesoinUtilisateur | None = None) -> SortieDev:
+                 besoin: BesoinUtilisateur | None = None, tests_avant: bool = True,
+                 modification: str = "") -> SortieDev:
     Path(dossier_sortie).mkdir(parents=True, exist_ok=True)
 
     if architecture:
@@ -24,7 +25,18 @@ def generer_code(user_stories: SortiePO, dossier_sortie: str = "output/backend",
     else:
         bloc_architecture = ""
 
-    prompt = f"""Génère une API FastAPI + PostgreSQL dans {dossier_sortie} pour ces User Stories :
+    if tests_avant:
+        bloc_tests = f"""Les tests existent DEJA dans {dossier_sortie}/tests/ : ils ont ete ecrits avant le code par le
+Test Agent, d'apres le plan {dossier_sortie}/PLAN_DE_TEST.md. Lis-les d'abord : ils fixent les routes,
+les champs JSON et les codes de reponse attendus. Ecris le code pour qu'ils passent tous.
+- Ne modifie PAS, ne supprime PAS et n'ajoute PAS de fichiers dans {dossier_sortie}/tests/
+  (toute modification sera annulee automatiquement)
+"""
+    else:
+        # Experience sur l'ordre des tests (onglet « Experience ») : pas de tests avant le code
+        bloc_tests = f"""N'ecris PAS de tests (pas de dossier {dossier_sortie}/tests/) : ce n'est pas ton travail.
+"""
+    prompt = f"""{modification}Génère une API FastAPI + PostgreSQL dans {dossier_sortie} pour ces User Stories :
 {user_stories.model_dump_json(indent=2)}
 
 {bloc_besoin(besoin, "Chaque comportement decrit dans ce besoin doit etre realise par l'API, meme si aucune User Story ne le reprend.")}{bloc_architecture}Génère UNIQUEMENT le backend (l'API) : aucun fichier HTML/CSS/JavaScript, pas de dossier
@@ -48,12 +60,7 @@ Ne génère PAS de Dockerfile ni de docker-compose.yml : la configuration Docker
 l'ensemble (backend, frontend, base PostgreSQL) est produite ensuite par un autre agent,
 a partir de ce README.md.
 
-Les tests existent DEJA dans {dossier_sortie}/tests/ : ils ont ete ecrits avant le code par le
-Test Agent, d'apres le plan {dossier_sortie}/PLAN_DE_TEST.md. Lis-les d'abord : ils fixent les routes,
-les champs JSON et les codes de reponse attendus. Ecris le code pour qu'ils passent tous.
-- Ne modifie PAS, ne supprime PAS et n'ajoute PAS de fichiers dans {dossier_sortie}/tests/
-  (toute modification sera annulee automatiquement)
-- respecte ce contrat technique, que les tests utilisent :
+{bloc_tests}- respecte ce contrat technique, que les tests utilisent :
 {CONTRAT_TECHNIQUE}
 - ajoute pytest et httpx dans requirements.txt
 {bloc_regles('developer')}

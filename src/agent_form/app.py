@@ -24,12 +24,15 @@ from src.agent_po.analyse_demande import (
 from src.agent_orchestrateur.etat import MAX_TENTATIVES
 from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline_en_direct, reprendre_pipeline_en_direct, point_de_reprise, RepriseImpossible,
-    rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES,
+    rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES, etapes_atteintes,
     historique_runs, etat_du_run, FICHIER_ID_RUN, etapes_non_effectuees, DOSSIER_ARCHIVES,
     preparer_approbation, demander_arret, annuler_arret, arret_demande, arret_cible, versions_du_code,
     restaurer_version,
 )
-from src.agent_orchestrateur.instantanes import resume as resume_version, version_du_checkpoint
+from src.agent_orchestrateur.instantanes import resume as resume_version, version_du_checkpoint, lire_versions
+from src.agent_orchestrateur import experience
+from src.agent_orchestrateur.experience import titre_affiche
+from src.agent_orchestrateur import modification as modif
 from src.agent_orchestrateur.file_attente import (
     FileAttente, ProjetDejaDansLaFile, meme_projet, chemin_par_defaut, conseil, EN_ATTENTE, EN_COURS, TERMINE, ECHEC, ARRETE_MACHINE, REMIS,
     A_APPROUVER, ARRETE_MAIN,
@@ -433,7 +436,7 @@ def _demarrer_run(evenements, id_run="", titre="") -> RunEnArrierePlan | None:
 
 
 def _nouveau_run_de_la_file(besoin):
-    return _demarrer_run(executer_pipeline_en_direct(besoin), titre=besoin.titre_projet)
+    return _demarrer_run(executer_pipeline_en_direct(besoin), titre=titre_affiche(besoin))
 
 
 def _reprise_de_la_file(id_run):
@@ -628,11 +631,18 @@ def etats_des_etapes(resultat) -> list[tuple[str, str, str]]:
     if not en_cours and not resultat.get("succes") and not plantage:
         echec_final = ETAPE_ECHEC_VERS_NOEUD.get(resultat.get("etape"))
 
+    # Experience sur l'ordre des tests : Test Agent apres le Developer, ou pas de Test Agent
+    ordre = getattr(resultat.get("besoin"), "ordre_tests", "avant")
     etapes, actif_trouve = [], False
     for noeud, libelle, cle in ETAPES_BARRE:
         valeur = resultat.get(cle)
         etat, detail = "attente", ""
-        if noeud == plantage:
+        if noeud == "test_agent" and ordre == "sans":
+            etat, detail = "attention", "non utilisé"
+        elif (noeud == "test_agent" and ordre == "apres" and valeur is None
+              and resultat.get("sortie_dev") is None and noeud != plantage):
+            detail = "après le Developer"
+        elif noeud == plantage:
             etat, detail = "ko", "a preciser" if resultat.get("demande_a_preciser") else "plantage"
         elif valeur is not None:
             etat = "ok"
@@ -1176,6 +1186,8 @@ def _resume_etape(libelle, resultat) -> str:
             n = {p: sum(1 for us in stories if us.priorite == p) for p in ("haute", "moyenne", "basse")}
             questions = getattr(resultat["user_stories"], "questions", None) or []
             a_repondre = f" · {len(questions[:MAX_QUESTIONS])} question(s) pour toi" if questions and _en_attente(resultat) else ""
+            if resultat.get("changements_us"):
+                return f"Modification : {modif.resume(resultat['changements_us'])}{a_repondre}"
             return f"{len(stories)} user stories · {n['haute']} haute, {n['moyenne']} moyenne, {n['basse']} basse{a_repondre}"
         if libelle == "Architect":
             archi = resultat["architecture"]
@@ -1289,7 +1301,8 @@ def _cartes(resultat, en_cours, partie=None) -> str:
             f'<div style="margin-top:12px"><div style="font-weight:700;font-size:14px;color:#111827;margin-bottom:6px">'
             f'{_e(titre)} <span style="color:#6B7280;font-weight:400">({n})</span></div>{corps}</div>'
             for _, titre, n, corps in sections)
-        ouverte = " open" if etat in ("ko", "attention") else ""
+        ouverte = " open" if etat in ("ko", "attention") or (
+            libelle == "Product Owner" and resultat.get("changements_us") and _en_attente(resultat)) else ""
         cartes.append(
             f'<details id="{ancre_etape(libelle)}" data-cle="etape:{_e(libelle)}"{ouverte} style="{cadre};padding:0">'
             f'<summary style="cursor:pointer;list-style:none;display:flex;align-items:center;gap:12px;'
@@ -1387,6 +1400,61 @@ TITRE_ERREURS_ETAPE = "Erreurs trouvees par le controle"
 TITRE_ERREURS = "Erreurs trouvees par les controles"
 
 
+BADGES_CHANGEMENT = {"ajoutee": ("+ AJOUTÉE", "#DCFCE7", "#166534", "#86EFAC"),
+                     "modifiee": ("~ MODIFIÉE", "#FEF3C7", "#92400E", "#FCD34D"),
+                     "supprimee": ("− SUPPRIMÉE", "#FEE2E2", "#991B1B", "#FCA5A5")}
+
+
+def _html_changements(changements, demande="") -> str:
+    """« Demander une modification » : relecture compacte. Une ligne par user story touchee
+    (on clique pour l'ouvrir) ; pour une user story modifiee, seulement les lignes ajoutees
+    (en vert) et retirees (en rouge barre). Puis ce qui sera refait apres l'approbation."""
+    plus = "color:#166534;background:#F0FDF4;padding:2px 6px;border-radius:4px"
+    moins = "color:#991B1B;background:#FEF2F2;padding:2px 6px;border-radius:4px;text-decoration:line-through"
+    neutre = "color:#4B5563;padding:2px 6px"
+    morceaux = [f'<p style="margin:0 0 8px;font-size:13px;color:#4B5563">Ta demande : « {_e(demande)} »</p>'] if demande else []
+    premiere = True
+    for c in changements:
+        if c["statut"] not in BADGES_CHANGEMENT:
+            continue
+        badge, fond, texte, bord = BADGES_CHANGEMENT[c["statut"]]
+        if c["statut"] == "modifiee":
+            retirees, ajoutees = modif.ecarts(c)
+            restantes = sum(1 for l in c["apres"].splitlines() if l.strip().startswith("- ")) - sum(
+                1 for l in ajoutees if l.startswith("- "))
+            sans_tiret = lambda l: l[2:] if l.startswith("- ") else l  # noqa: E731
+            lignes = ([f'<div style="{moins}">− {_e(sans_tiret(l))}</div>' for l in retirees]
+                      + [f'<div style="{plus}">+ {_e(sans_tiret(l))}</div>' for l in ajoutees]
+                      + [f'<div style="{neutre}">Le reste de la user story est inchangé ({restantes} critère(s)).</div>'])
+        else:
+            style = plus if c["statut"] == "ajoutee" else moins
+            signe = "+" if c["statut"] == "ajoutee" else "−"
+            source = [l.strip() for l in (c["apres"] or c["avant"]).splitlines() if l.strip()]
+            lignes = ([f'<div style="{neutre}">{_e(source[0])}</div>'] if source else []) + [
+                f'<div style="{style}">{signe} {_e(l[2:] if l.startswith("- ") else l)}</div>' for l in source[1:]]
+        ouverte = " open" if premiere else ""
+        premiere = False
+        morceaux.append(
+            f'<details{ouverte} style="border:1px solid {bord};border-radius:10px;margin-bottom:6px;background:#FFFFFF">'
+            f'<summary style="cursor:pointer;list-style:none;display:flex;gap:10px;align-items:center;padding:8px 12px">'
+            f'<span style="font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap;'
+            f'background:{fond};color:{texte}">{badge}</span><b>{_e(c["id"])}</b>'
+            f'<span style="flex:1">{_e(c["titre"])}</span><span style="font-size:12.5px;color:#4B5563">'
+            f'{_e(modif.en_bref(c))}</span><span style="font-size:12.5px;color:#4338CA;font-weight:600">Voir ▾</span>'
+            f'</summary><div style="padding:0 12px 10px;font-size:13px;display:flex;flex-direction:column;gap:3px">'
+            f'{"".join(lignes)}</div></details>')
+    etapes = "".join(
+        f'<div style="display:grid;grid-template-columns:170px 1fr;gap:8px;padding:5px 10px;border-radius:8px;'
+        f'margin-bottom:4px;{"background:#FFF7ED;border:1px solid #FDBA74" if ia else "background:#F6F6F3;border:1px solid #E5E5DF"}">'
+        f'<b>{_e(etape)}</b><span>{_e(texte)}</span></div>' for etape, texte, ia in modif.ETAPES_REFAITES[1:])
+    touches = ", ".join(modif.ids_touches(changements))
+    morceaux.append(f'<details style="font-size:13px;margin-top:4px"><summary style="cursor:pointer;color:#4B5563">'
+                    f'Après ton approbation : Architect, Test Agent{f" (tests de {touches})" if touches else ""}, '
+                    f'Developer… <span style="color:#4338CA;font-weight:600">ce qui sera refait ▾</span></summary>'
+                    f'<div style="margin-top:6px">{etapes}</div></details>')
+    return "".join(morceaux)
+
+
 def _blocs_par_etape(resultat) -> list[tuple[str, str, int, str]]:
     """Le detail de chaque etape : (etape, titre, nombre, contenu HTML). Il s'affiche
     sous la carte de son etape (user stories sous Product Owner, plan de test sous
@@ -1395,15 +1463,22 @@ def _blocs_par_etape(resultat) -> list[tuple[str, str, int, str]]:
     style_table = 'style="width:100%;border-collapse:collapse;font-size:13px;color:#111827"'
     style_th = 'style="text-align:left;padding:6px;border-bottom:1px solid #E5E7EB;color:#6B7280"'
     style_td = 'style="padding:6px;border-bottom:1px solid #F1F5F9"'
+    changements = resultat.get("changements_us")
+    if changements:
+        blocs.append(("Product Owner", "Changements proposés", len(modif.ids_touches(changements)),
+                      _html_changements(changements, getattr(resultat.get("besoin"), "demande_modification", ""))))
     us = resultat.get("user_stories")
     if us:
         lignes = "".join(
             f"<tr><td {style_td}>{_e(s.id)}</td><td {style_td}>{_e(s.titre)}</td>"
             f"<td {style_td}>{_puce(s.priorite, *COULEURS_PRIORITE.get(s.priorite, ('#F1F5F9', '#475569')))}</td>"
             f"<td {style_td}>{len(s.criteres_acceptation)}</td></tr>" for s in us.user_stories)
-        blocs.append(("Product Owner", "User stories", len(us.user_stories),
-                      f"<table {style_table}><tr><th {style_th}>ID</th><th {style_th}>User story</th>"
-                      f"<th {style_th}>Priorite</th><th {style_th}>Criteres</th></tr>{lignes}</table>"))
+        tableau = (f"<table {style_table}><tr><th {style_th}>ID</th><th {style_th}>User story</th>"
+                   f"<th {style_th}>Priorite</th><th {style_th}>Criteres</th></tr>{lignes}</table>")
+        if changements:  # modification : la liste complete reste disponible, repliee
+            tableau = (f'<details style="font-size:13px"><summary style="cursor:pointer;color:#4338CA;font-weight:600">'
+                       f'Voir toutes les user stories ▾</summary>{tableau}</details>')
+        blocs.append(("Product Owner", "User stories", len(us.user_stories), tableau))
     plan = resultat.get("plan_tests")
     if plan:
         lignes = "".join(
@@ -1579,7 +1654,7 @@ def vue_run(resultat, avec_chrono=False, partie=None) -> str:
     statut = statut_du_run(resultat)
     fond, couleur = COULEURS_STATUT.get(statut, ("#F3F4F6", "#374151"))
     besoin = resultat.get("besoin")
-    titre = besoin.titre_projet if besoin else ""
+    titre = titre_affiche(besoin) if besoin else ""
     chrono = chrono_du_run(resultat) if avec_chrono else ""
     en_cours = statut == "EN COURS"
     fond_message = {"EN COURS": "#FFEDD5", "SUCCES": "#DCFCE7", "VALIDATION INCOMPLETE": "#FEF3C7",
@@ -1635,6 +1710,11 @@ def choix_de_relance(id_run) -> list[str]:
     etapes = list(ETAPES_REJOUABLES)
     if not id_run or _est_le_run_qui_tourne(id_run):
         return etapes  # un run qui tourne ne s'est pas arrete
+    # Seulement les etapes que ce run a vraiment faites (un run de l'experience ne
+    # refait ni le Product Owner ni l'Architect : il les a repris de son run de depart)
+    atteintes = etapes_atteintes(id_run)
+    if atteintes:
+        etapes = [libelle for libelle, noeud in ETAPES_REJOUABLES.items() if noeud in atteintes] or etapes
     try:
         suivante = point_de_reprise(id_run).next
     except RepriseImpossible:
@@ -1816,6 +1896,156 @@ VUE_CHOISIR_UN_RUN = ('<div style="border:1px dashed #D1D5DB;border-radius:12px;
 TEXTE_AUCUN_RUN_CHOISI = "Choisis d'abord un run dans la liste"
 
 
+# --- Onglet « Experience » : le Test Agent est-il utile avant le Developer ? ---
+# Trois runs (tests avant le code, apres, sans Test Agent) reprennent les user stories et
+# l'architecture d'un run deja fait, puis passent dans la file. Voir experience.py.
+
+def departs_possibles() -> list[tuple[str, str]]:
+    """Runs dont on peut reprendre les user stories et l'architecture (pas eux-memes une experience)."""
+    return [(f"{r['titre']} · {r['date']} · {r['statut']}", r["id_run"]) for r in historique_runs(limite=60)
+            if r.get("architecture") and not r.get("experience_de")]
+
+
+def _runs_de_l_experience(id_depart) -> dict:
+    """Pour chaque mode : le run le plus recent de l'experience, ou l'element de la file qui attend."""
+    trouves = {}
+    for run in historique_runs(limite=60):
+        if run.get("experience_de") == id_depart and run.get("ordre_tests") not in trouves:
+            trouves[run["ordre_tests"]] = run
+    for element in FILE.copie():
+        mode = element.besoin.get("ordre_tests")
+        if element.besoin.get("experience_de") != id_depart:
+            continue
+        if element.statut == EN_COURS and run_en_cours():
+            # Le run qui tourne : son id n'est connu qu'apres sa premiere etape
+            run = trouves.get(mode)
+            if run and element.id_run in ("", run["id_run"]) and run.get("statut") == "INTERROMPU":
+                trouves[mode] = dict(run, en_cours=True)
+            elif not run or (element.id_run and element.id_run != run["id_run"]):
+                trouves[mode] = {"en_cours_sans_etat": element.numero}
+        elif element.statut == EN_ATTENTE and mode not in trouves:
+            trouves[mode] = {"en_attente": element.numero}
+    return trouves
+
+
+def _mesures_du_run(run) -> dict:
+    if not run or run.get("en_attente") or run.get("en_cours_sans_etat"):
+        return {}
+    valeurs = etat_du_run(run["id_run"])
+    statut = ("EN COURS" if run.get("en_cours") or (run_en_cours() and _run_actif.id_run == run["id_run"])
+              else run["statut"])
+    return experience.mesures(valeurs, lire_versions(run["id_run"]), statut)
+
+
+def vue_experience(id_depart):
+    """Cartes des trois runs, tableau de comparaison, et les trois cases « defauts trouves a la main »."""
+    if not id_depart:
+        vide = ('<div style="border:1px dashed #D1D5DB;border-radius:12px;padding:20px;color:#6B7280">'
+                "Choisis un run de départ : un run qui a fini son Architect.</div>")
+        return (vide, *[gr.update(value=None, interactive=False)] * 3)
+    runs = _runs_de_l_experience(id_depart)
+    mesures = {mode: _mesures_du_run(runs.get(mode)) for mode in experience.MODES}
+    defauts = experience.lire_defauts()
+    cartes = ""
+    for mode, nom in experience.MODES.items():
+        run = runs.get(mode)
+        if run is None:
+            etat, couleur = "pas encore lancé", "#6B7280"
+        elif run.get("en_attente"):
+            etat, couleur = f"dans la file (n° {run['en_attente']})", "#C2410C"
+        elif run.get("en_cours_sans_etat"):
+            etat, couleur = "EN COURS · première étape", "#C2410C"
+        else:
+            m = mesures[mode]
+            etat = f"{m['statut']} · {m['duree']}"
+            couleur = COULEURS_STATUT.get(m["statut"], ("", "#374151"))[1]
+        cartes += (f'<div style="flex:1 1 220px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:10px;'
+                   f'padding:10px 12px"><b>{_e(nom)}</b><div style="font-size:13px;color:#4B5563">'
+                   f'{_e(experience.EXPLICATIONS[mode])}</div><div style="margin-top:6px;font-size:13px;'
+                   f'font-weight:600;color:{couleur}">{_e(etat)}</div></div>')
+    html_vue = f'<div style="display:flex;flex-wrap:wrap;gap:10px">{cartes}</div>'
+    if any(mesures.values()):
+        style = 'style="padding:8px 10px;border-bottom:1px solid #EEEEE8;text-align:left;vertical-align:top"'
+        lignes = ""
+        for cle, nom, aide in experience.LIGNES:
+            cellules = ""
+            for mode in experience.MODES:
+                if not mesures[mode]:
+                    valeur = ""
+                elif cle == "defauts":
+                    valeur = defauts.get(runs[mode]["id_run"], "à remplir")
+                else:
+                    valeur = mesures[mode][cle]
+                cellules += f"<td {style}>{_e(valeur)}</td>"
+            aide_html = f'<div style="font-size:12px;color:#6B7280;font-weight:400">{_e(aide)}</div>' if aide else ""
+            lignes += f'<tr><th scope="row" {style}><span style="font-weight:500">{_e(nom)}</span>{aide_html}</th>{cellules}</tr>'
+        entetes = "".join(f'<th scope="col" {style}>{_e(nom)}</th>' for nom in experience.MODES.values())
+        html_vue += (f'<div style="overflow-x:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;'
+                     f'background:#FFFFFF;font-size:14px"><thead><tr style="background:#F6F6F3">'
+                     f'<th scope="col" {style}>Mesure</th>{entetes}</tr></thead><tbody>{lignes}</tbody></table></div>')
+    html_vue += ('<p style="margin:12px 0 0;padding:10px 12px;background:#FEF3C7;border-radius:8px;color:#78350F;'
+                 'font-size:14px">⚠ Un run par mode donne une <b>indication</b>, pas une preuve : l\'IA ne répond '
+                 "jamais deux fois pareil. Pour conclure, relancer l'expérience 2 ou 3 fois et regarder si "
+                 "l'écart se répète. Le coût n'est pas mesuré directement : les appels à l'IA en donnent une "
+                 "estimation.</p>")
+    cases = []
+    for mode in experience.MODES:
+        run = runs.get(mode)
+        fini = bool(run and not run.get("en_attente") and not run.get("en_cours_sans_etat")
+                    and not run.get("en_cours"))
+        cases.append(gr.update(value=defauts.get(run["id_run"]) if fini else None, interactive=fini))
+    return (html_vue, *cases)
+
+
+def rafraichir_experience(id_depart):
+    choix = departs_possibles()
+    ids = [valeur for _, valeur in choix]
+    if id_depart not in ids:
+        id_depart = ids[0] if ids else None
+    return (gr.update(choices=choix, value=id_depart), "", *vue_experience(id_depart))
+
+
+def lancer_l_experience(id_depart, modes=None):
+    modes = list(experience.MODES) if modes is None else [m for m in experience.MODES if m in modes]
+    if not modes:
+        return alerte_depuis_texte("⚠️ Coche au moins un run à lancer (A, B ou C)."), *vue_experience(id_depart)
+    if not id_depart:
+        return alerte_depuis_texte("⚠️ Choisis d'abord un run de départ."), *vue_experience(id_depart)
+    runs = _runs_de_l_experience(id_depart)
+    if any(r.get("en_attente") or r.get("en_cours") or r.get("en_cours_sans_etat")
+           or (run_en_cours() and _run_actif.id_run == r.get("id_run"))
+           for mode, r in runs.items() if mode in modes):
+        return (alerte_depuis_texte("⚠️ Cette expérience est déjà dans la file : attends qu'elle se termine."),
+                *vue_experience(id_depart))
+    besoin = etat_du_run(id_depart).get("besoin")
+    if besoin is None:
+        return alerte_depuis_texte("⚠️ Ce run n'a pas de demande à reprendre."), *vue_experience(id_depart)
+    ajoutes = []
+    for besoin_mode in experience.besoins_de_l_experience(besoin, id_depart, modes):
+        try:
+            ajoutes.append(FILE.ajouter(besoin_mode))
+        except ProjetDejaDansLaFile as e:
+            return alerte_depuis_texte(f"⚠️ {e}"), *vue_experience(id_depart)
+    message = (f"✔ Expérience ajoutée à la file : {len(ajoutes)} run(s) (n° "
+               f"{', '.join(str(e.numero) for e in ajoutes)}). Ils passent l'un après l'autre ; "
+               "suis-les dans « Run en cours ».")
+    if FILE.en_pause:
+        message += " La file est en pause : voir « Run en cours »."
+    return (f'<div style="border:1px solid #A7F3D0;background:#ECFDF5;color:#065F46;border-radius:10px;'
+            f'padding:10px 14px;font-size:14px">{_e(message)}</div>'), *vue_experience(id_depart)
+
+
+def enregistrer_les_defauts(id_depart, defauts_a, defauts_b, defauts_c):
+    runs = _runs_de_l_experience(id_depart) if id_depart else {}
+    par_run = {}
+    for mode, nombre in zip(experience.MODES, (defauts_a, defauts_b, defauts_c)):
+        run = runs.get(mode)
+        if run and run.get("id_run") and not run.get("en_cours"):
+            par_run[run["id_run"]] = None if nombre is None else max(0, int(nombre))
+    experience.enregistrer_defauts(par_run)
+    return vue_experience(id_depart)[0]
+
+
 def charger_page():
     """Ouverture de la page : l'historique. Aucun run n'est choisi : son
     resultat s'affiche quand on clique sur sa ligne.
@@ -1853,6 +2083,9 @@ def _etat_pour_le_suivi(resultat):
         # rechargement) : on part de l'etat sauvegarde du run relance, sinon
         # l'affichage repartirait du Product Owner.
         base = etat_du_run(id_actif) or None
+    elif id_actif:
+        # Run lance par la file (reprise apres une pause, experience) : son etat sauvegarde
+        base = etat_du_run(id_actif) or None
     if base:
         # Relance : on garde les etapes d'avant, et on efface de l'affichage
         # l'etape relancee et les suivantes (leur ancien resultat n'est plus valable).
@@ -1864,6 +2097,13 @@ def _etat_pour_le_suivi(resultat):
             for _, _, cle in ETAPES_BARRE[noeuds.index(depart):]:
                 etat.pop(cle, None)
         return etat
+    # Experience lancee par la file, avant sa premiere etape : elle reprend les user
+    # stories et l'architecture de son run de depart (pas « Product Owner en cours »)
+    element = next((e for e in FILE.copie() if e.statut == EN_COURS), None)
+    if element and element.besoin.get("experience_de"):
+        depart_exp = etat_du_run(element.besoin["experience_de"])
+        return {"id_run": id_actif, "_en_cours": "demarrage", "besoin": BesoinUtilisateur(**element.besoin),
+                "user_stories": depart_exp.get("user_stories"), "architecture": depart_exp.get("architecture")}
     return {"id_run": id_actif, "_en_cours": "demarrage"}
 
 
@@ -2563,6 +2803,52 @@ def panneau_pour(texte_id) -> str:
     return panneau_du_run(id_run, resultat)
 
 
+# --- « Demander une modification » (Runs existants) ---
+
+def modification_pour(texte_id):
+    """Bouton « ✎ Demander une modification » : seulement pour un run fini qui a du code.
+    Sorties : bouton, bloc de saisie (ferme), message."""
+    id_run = (texte_id or "").strip()
+    resultat = etat_du_run(id_run) if id_run else {}
+    possible = bool(resultat.get("user_stories") and lire_versions(id_run)
+                    and not _est_le_run_qui_tourne(id_run) and not _en_attente(resultat)
+                    and not resultat.get("demande_a_preciser"))
+    return gr.update(visible=possible), gr.update(visible=False), ""
+
+
+def ouvrir_modification():
+    return gr.update(visible=True), gr.update(value=""), ""
+
+
+def fermer_modification():
+    return gr.update(visible=False), ""
+
+
+def demander_modification(texte_id, demande):
+    """« Envoyer au Product Owner » : un nouveau run « <projet> · modification N » entre dans la
+    file ; il repart du code de ce run, qui reste intact. Sorties : bloc de saisie, message."""
+    id_run = (texte_id or "").strip()
+    demande = (demande or "").strip()
+    if len(demande) < 10:
+        return gr.update(visible=True), alerte_depuis_texte("⚠️ Écris ce qui doit changer (une phrase au moins).")
+    besoin = etat_du_run(id_run).get("besoin") if id_run else None
+    if besoin is None:
+        return gr.update(visible=True), alerte_depuis_texte("⚠️ Choisis d'abord un run dans la liste.")
+    numero = modif.numero_suivant(id_run, historique_runs(limite=200))
+    besoin_modif = modif.besoin_de_modification(besoin, id_run, demande, numero)
+    try:
+        element = FILE.ajouter(besoin_modif)
+    except ProjetDejaDansLaFile as e:
+        return gr.update(visible=True), alerte_depuis_texte(f"⚠️ {e}")
+    message = (f"✔ « {titre_affiche(besoin_modif)} » ajoutée à la file (n° {element.numero}). Le Product Owner "
+               "prépare les changements des user stories ; tu les approuveras dans « Run en cours », avant que "
+               "le code soit touché. Le run d'origine reste intact.")
+    if FILE.en_pause:
+        message += " La file est en pause : voir « Run en cours »."
+    return gr.update(visible=False), (f'<div style="border:1px solid #A7F3D0;background:#ECFDF5;color:#065F46;'
+                                      f'border-radius:10px;padding:10px 14px;font-size:14px">{_e(message)}</div>')
+
+
 def actions_du_run_choisi(texte_id, choix, avec_desarmer=False):
     """Apres un choix de run ou la fin d'un run : annonce, versions, panneau et bouton
     « Relire » a jour, meme si le run choisi n'a pas change (ex : approuve, puis arrete)."""
@@ -2715,6 +3001,22 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                             bouton_annuler_relance = gr.Button("Annuler")
                         bouton_nouveau_projet = gr.Button("Relancer comme nouveau projet (formulaire prérempli)",
                                                           visible=False)
+                        bouton_modifier = gr.Button("✎ Demander une modification", visible=False)
+                        with gr.Column(visible=False) as bloc_modification:
+                            texte_modification = gr.Textbox(
+                                label="Qu'est-ce qui doit changer ?", lines=3,
+                                placeholder="Ex : ajouter l'export PDF de la comparaison des expériences, et "
+                                            "permettre au chef de projet d'archiver une expérience terminée.")
+                            gr.Markdown("Une fonctionnalité oubliée, une règle à changer, un écran à revoir… Le "
+                                        "Product Owner compare avec les user stories actuelles et te montre ce qui "
+                                        "change, **avant que le code soit touché**. Le run d'origine reste intact : "
+                                        "un nouveau run « … · modification N » repart de son code.")
+                            with gr.Accordion("Ce qui sera refait (en orange : appel à l'IA)", open=False):
+                                gr.HTML(_html_changements([]))
+                            with gr.Row():
+                                bouton_envoyer_modification = gr.Button("Envoyer au Product Owner", variant="primary")
+                                bouton_annuler_modification = gr.Button("Annuler")
+                        message_modification = gr.HTML()
                     with gr.Accordion("Versions du code", open=False, visible=False,
                                       elem_classes="carte") as bloc_versions:
                         gr.Markdown("Une version de output/ est enregistrée après chaque étape. Restaurer remet "
@@ -2747,6 +3049,31 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                 label="Captures et vidéos E2E : clique pour agrandir, flèches pour passer à la suivante",
                 columns=4, height="auto", object_fit="contain", visible=False,
             )
+
+        with gr.Tab("Expérience", id="experience") as onglet_experience:
+            gr.Markdown("### Le Test Agent est-il utile avant le Developer ?\n"
+                        "Trois runs repartent des **mêmes user stories et de la même architecture** que le run "
+                        "choisi : seul l'ordre des tests change. Ils passent l'un après l'autre dans la file "
+                        "d'attente (compte environ 3 fois la durée du run de départ).")
+            with gr.Column(elem_classes="carte"):
+                with gr.Row(equal_height=True):
+                    liste_depart = gr.Dropdown(choices=[], label="Run de départ (un run qui a fini son Architect)",
+                                               scale=4)
+                    bouton_lancer_experience = gr.Button("Lancer l'expérience (runs cochés)",
+                                                         variant="primary", scale=2)
+                modes_experience = gr.CheckboxGroup(
+                    choices=[(nom, mode) for mode, nom in experience.MODES.items()],
+                    value=list(experience.MODES), label="Runs à lancer (un run déjà fait est remplacé dans le tableau "
+                                                        "par le nouveau)")
+                message_experience = gr.HTML()
+                vue_de_l_experience = gr.HTML()
+            with gr.Column(elem_classes="carte"):
+                gr.Markdown("**Défauts trouvés à la main** : rejoue la grille du scénario de démo sur "
+                            "l'application de chaque run, puis note le nombre de défauts.")
+                with gr.Row():
+                    defauts_experience = [gr.Number(label=nom, precision=0, minimum=0, interactive=False)
+                                          for nom in experience.MODES.values()]
+                bouton_defauts = gr.Button("Enregistrer les défauts", size="sm")
 
     # Composants caches, utilises par les fonctions du pipeline
     liens = gr.HTML(visible=False)  # les liens sont affiches sous le run choisi
@@ -2831,6 +3158,15 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                                    outputs=sorties_run, concurrency_limit=None)
     sorties_file = [accordeon_file, bloc_file, bouton_pause_file, bouton_vider_file]
     minuteur.tick(fn=rafraichir_file, outputs=sorties_file)
+
+    sorties_experience = [vue_de_l_experience, *defauts_experience]
+    onglet_experience.select(fn=rafraichir_experience, inputs=liste_depart,
+                             outputs=[liste_depart, message_experience, *sorties_experience])
+    liste_depart.input(fn=vue_experience, inputs=liste_depart, outputs=sorties_experience)
+    bouton_lancer_experience.click(fn=lancer_l_experience, inputs=[liste_depart, modes_experience],
+                                   outputs=[message_experience, *sorties_experience])
+    bouton_defauts.click(fn=enregistrer_les_defauts, inputs=[liste_depart, *defauts_experience],
+                         outputs=vue_de_l_experience)
     # File d'attente
     bouton_ajouter_file.click(
         fn=preparer_ajout_file, inputs=[*champs_formulaire, scenario_rempli], outputs=sorties_analyse,
@@ -2851,7 +3187,12 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     ).then(  # meme run choisi de nouveau (ex : apres une relance) : annonce et versions a jour
         fn=functools.partial(actions_du_run_choisi, avec_desarmer=True), inputs=[id_run, etape_relance],
         outputs=[annonce, ligne_confirmer_relance, bloc_versions, liste_versions, confirmation_restauration,
-                 message_versions, panneau_run, bouton_relire])
+                 message_versions, panneau_run, bouton_relire]
+    ).then(fn=modification_pour, inputs=id_run, outputs=[bouton_modifier, bloc_modification, message_modification])
+    bouton_modifier.click(fn=ouvrir_modification, outputs=[bloc_modification, texte_modification, message_modification])
+    bouton_annuler_modification.click(fn=fermer_modification, outputs=[bloc_modification, message_modification])
+    bouton_envoyer_modification.click(fn=demander_modification, inputs=[id_run, texte_modification],
+                                      outputs=[bloc_modification, message_modification])
     bouton_actualiser.click(fn=actualiser_runs, inputs=[filtre_runs, recherche_runs], outputs=[table_runs, ids_runs])
     filtre_runs.change(fn=actualiser_runs, inputs=[filtre_runs, recherche_runs], outputs=[table_runs, ids_runs])
     recherche_runs.change(fn=actualiser_runs, inputs=[filtre_runs, recherche_runs], outputs=[table_runs, ids_runs])

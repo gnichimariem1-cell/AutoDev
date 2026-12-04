@@ -29,6 +29,7 @@ from pathlib import Path
 
 from src.common.logging_config import configurer_logging
 from src.common.schemas import BesoinUtilisateur
+from src.agent_orchestrateur.experience import titre_affiche
 
 logger = configurer_logging()
 
@@ -145,13 +146,14 @@ class FileAttente:
     # --- Actions de la Vue ---
 
     def ajouter(self, besoin: BesoinUtilisateur) -> ElementFile:
+        titre = titre_affiche(besoin)  # « Labo IA · B · tests après le code » pour une experience
         with self._verrou:
             for e in self.elements:
-                if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE, ARRETE_MAIN) and meme_projet(e.titre, besoin.titre_projet):
+                if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE, ARRETE_MAIN) and meme_projet(e.titre, titre):
                     raise ProjetDejaDansLaFile(f"« {e.titre} » est deja dans la file (n° {e.numero}, {e.statut}) : "
                                                "il n'est pas ajoute une deuxieme fois.")
             numero = max((e.numero for e in self.elements), default=0) + 1
-            element = ElementFile(numero=numero, titre=besoin.titre_projet, besoin=besoin.model_dump())
+            element = ElementFile(numero=numero, titre=titre, besoin=besoin.model_dump())
             self.elements.append(element)
             self._sauver()
         logger.info("[File] %s ajoute a la file (n° %d)", element.titre, numero)

@@ -15,9 +15,20 @@ class BesoinUtilisateur(BaseModel):
     origine: str = ""
     # True : le run s'arrete apres le Product Owner pour faire relire les user stories
     relire_user_stories: bool = False
+    # Experience sur l'ordre des tests (onglet « Experience ») : "avant" = pipeline normal,
+    # "apres" = le Test Agent ecrit les tests apres le code, "sans" = aucun Test Agent
+    ordre_tests: Literal["avant", "apres", "sans"] = "avant"
+    # Experience : run dont les user stories et l'architecture sont reprises (vide : run normal)
+    experience_de: str = ""
+    # « Demander une modification » : run dont on repart (code, user stories...), ce qui doit
+    # changer, et le numero de la modification (« Labo IA · modification 2 »)
+    modification_de: str = ""
+    demande_modification: str = ""
+    numero_modification: int = 0
 
 # Champs de BesoinUtilisateur propres a AutoDev, jamais envoyes aux agents
-CHAMPS_SUIVI_BESOIN = {"demande_verifiee", "origine", "relire_user_stories"}
+CHAMPS_SUIVI_BESOIN = {"demande_verifiee", "origine", "relire_user_stories", "ordre_tests", "experience_de",
+                       "modification_de", "demande_modification", "numero_modification"}
 
 
 class ScenarioDemande(BaseModel):

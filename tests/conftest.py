@@ -27,12 +27,14 @@ def _environnement_des_tests(monkeypatch):
 
 SORTIES_PAR_DEFAUT = {
     "generer_user_stories": sorties.USER_STORIES,
+    "modifier_user_stories": sorties.USER_STORIES_MODIFIEES,
     "generer_architecture": sorties.ARCHITECTURE,
     "generer_plan_et_tests": sorties.PLAN_TESTS,
     "reviser_tests": sorties.PLAN_TESTS,
     "generer_code": sorties.SORTIE_DEV,
     "appliquer_corrections": sorties.SORTIE_DEV,
     "lancer_tests": sorties.QA_OK,
+    "verifier_demarrage": sorties.QA_DEMARRAGE,
     "generer_frontend": sorties.SORTIE_FRONTEND,
     "appliquer_corrections_frontend": sorties.SORTIE_FRONTEND,
     "lancer_tests_frontend": sorties.FE_OK,

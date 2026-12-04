@@ -66,6 +66,8 @@ def test_structure_du_graphe():
         ("__start__", "po"), ("po", "architect"), ("architect", "test_agent"),
         ("po", "approbation"), ("approbation", "architect"), ("approbation", "po"),
         ("test_agent", "developer"), ("developer", "qa_backend"),
+        # experience sur l'ordre des tests : Test Agent apres le Developer, ou sans Test Agent
+        ("architect", "developer"), ("developer", "test_agent"), ("test_agent", "qa_backend"),
         ("qa_backend", "frontend"), ("qa_backend", "correction_backend"), ("qa_backend", "echec"),
         ("qa_backend", "revision_tests"), ("revision_tests", "qa_backend"),
         ("correction_backend", "qa_backend"),

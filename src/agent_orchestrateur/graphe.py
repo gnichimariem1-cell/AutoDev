@@ -3,6 +3,10 @@
 START -> po -> architect -> test_agent -> developer -> qa_backend -> frontend -> qa_frontend
       -> dockerization -> validation_docker -> generation_e2e -> e2e -> END
 
+Experience sur l'ordre des tests (besoin.ordre_tests, onglet « Experience ») :
+"apres" : architect -> developer -> test_agent -> qa_backend ;
+"sans" : architect -> developer -> qa_backend (verification du demarrage seulement).
+
 Apres les tests E2E (router_e2e) : "corriger" vers correction_e2e (qui reboucle sur e2e),
 "fin" vers END : les scenarios encore en echec apres MAX_TENTATIVES ne bloquent pas le run.
 
@@ -23,7 +27,8 @@ from langgraph.graph import StateGraph, START, END
 from src.agent_orchestrateur.etat import EtatPipeline, MAX_TENTATIVES
 from src.agent_orchestrateur import noeuds
 from src.agent_orchestrateur.routage import (
-    continuer_ou_abandonner, apres_po, apres_approbation, router_qa_backend, router_qa_frontend, router_validation_docker,
+    continuer_ou_abandonner, apres_po, apres_approbation, apres_architect, apres_test_agent, apres_developer,
+    router_qa_backend, router_qa_frontend, router_validation_docker,
     router_e2e,
 )
 
@@ -74,9 +79,17 @@ def construire_graphe(checkpointer=None):
         "continuer": "architect", "approbation": "approbation", "abandon": "echec",
     })
     graphe.add_conditional_edges("approbation", apres_approbation, {"po": "po", "architect": "architect"})
-    enchainer("architect", "test_agent")
-    enchainer("test_agent", "developer")
-    enchainer("developer", "qa_backend")
+    # Ordre normal : Test Agent puis Developer. L'onglet « Experience » peut lancer le
+    # Test Agent apres le Developer, ou pas du tout (besoin.ordre_tests)
+    graphe.add_conditional_edges("architect", apres_architect, {
+        "test_agent": "test_agent", "developer": "developer", "abandon": "echec",
+    })
+    graphe.add_conditional_edges("test_agent", apres_test_agent, {
+        "developer": "developer", "qa_backend": "qa_backend", "abandon": "echec",
+    })
+    graphe.add_conditional_edges("developer", apres_developer, {
+        "qa_backend": "qa_backend", "test_agent": "test_agent", "abandon": "echec",
+    })
 
     graphe.add_conditional_edges("qa_backend", router_qa_backend, {
         "ok": "frontend", "corriger": "correction_backend",

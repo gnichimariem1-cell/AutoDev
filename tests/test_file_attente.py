@@ -179,7 +179,7 @@ def test_ajouter_a_la_file_depuis_le_formulaire(file_vue):
     message, vue = app.ajouter_a_la_file("Inventaire", "Gestion de l'inventaire du labo", "membres", "ajouter, lister", "")
     file.attendre_fin()
     assert "ajoute a la file" in message and lances == ["Inventaire"]
-    assert "attente</b> (1)" in app.vue_file() and "termine" in app.vue_file()
+    assert app.resume_file() == "File d'attente · ▶ En marche · 1 terminé(s)" and "TERMINÉ" in app.vue_file()
 
 
 def test_entree_refusee_n_ajoute_rien(file_vue):
@@ -193,8 +193,11 @@ def test_vue_file_en_pause_donne_le_conseil(file_vue):
     file.mettre_en_pause("Projet A : Failed to authenticate")
     vue = app.vue_file()
     assert "En pause" in vue and "claude auth login" in vue and "Reprendre la file" in vue
+    assert app.controles_file()[2]["value"] == "▶ Reprendre la file"
     file.ajouter(besoin("Inventaire"))
-    assert "(0)" in app.vider_la_file()  # en pause : le projet ajoute est retire, rien ne demarre
+    assert app.controles_file()[3]["visible"] is True  # « Vider la file… » : il y a un projet en attente
+    titre, vue, _, vider = app.vider_la_file()  # en pause : le projet ajoute est retire, rien ne demarre
+    assert titre["label"] == "File d'attente · vide" and vider["visible"] is False and file.copie() == []
 
 
 def test_suivi_d_un_run_lance_par_la_file(monkeypatch):
@@ -241,16 +244,32 @@ def test_bouton_remettre_dans_la_vue(file_vue):
     file._demarrer_nouveau = lambda b: (lances.append(b.titre_projet) or FauxRun(dict(ECHEC_PROJET, id_run="r1")))
     file.ajouter(besoin("Stock"))
     file.attendre_fin()
-    assert app.choix_des_echecs() == ["n° 1 · Stock"]
-    _, liste, affiches = app.rafraichir_file(None)
-    assert affiches == ["n° 1 · Stock"]
-    assert app.liste_des_echecs(affiches)[0] == {"__type__": "update"}  # inchange : le choix n'est pas perdu
+    assert 'data-file-action="remettre:1"' in app.vue_file()  # le bouton est sur la ligne du projet
+    assert "1 en échec" in app.resume_file()
 
     file._demarrer_nouveau = lambda b: (lances.append(b.titre_projet) or FauxRun(dict(SUCCES, id_run="r2")))
-    vue, liste, affiches = app.remettre_dans_la_file("n° 1 · Stock", affiches)
+    app.action_file("remettre:1")
     file.attendre_fin()
-    assert lances == ["Stock", "Stock"] and affiches == []
-    assert "remis dans la file" in app.vue_file() and "termine" in app.vue_file()
+    assert lances == ["Stock", "Stock"]
+    assert "REMIS DANS LA FILE" in app.vue_file() and "TERMINÉ" in app.vue_file()
+    assert 'data-file-action="remettre' not in app.vue_file()
+
+
+def test_retirer_un_projet_en_attente_et_pause_d_un_bouton(file_vue):
+    app, file, lances = file_vue
+    app.basculer_pause_file()  # en pause : rien ne demarre
+    file.ajouter(besoin("Inventaire"))
+    file.ajouter(besoin("Achat"))
+    vue = app.vue_file()
+    assert 'data-file-action="retirer:1"' in vue and 'data-file-action="retirer:2"' in vue
+    assert "⏸ En pause" in app.resume_file() and "2 en attente" in app.resume_file()
+    assert "le projet suivant ne démarrera pas" in app.vue_file() and "Regle le probleme" not in app.vue_file()
+    app.action_file("retirer:1")
+    assert [e.titre for e in file.copie()] == ["Achat"] and lances == []
+    assert app.action_file("retirer:99")[1] == app.vue_file()  # rien a retirer : rien ne change
+    app.basculer_pause_file()  # reprise : le projet restant demarre
+    file.attendre_fin()
+    assert lances == ["Achat"]
 
 
 # --- Limite d'utilisation du compte Claude : probleme de la machine, pas du projet ---

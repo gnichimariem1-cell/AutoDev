@@ -31,10 +31,14 @@ graph TD;
 	e2e(e2e)
 	correction_e2e(correction_e2e)
 	echec(echec)
+	approbation(approbation<hr/><small><em>__interrupt = before</em></small>)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> po;
+	approbation -.-> architect;
+	approbation -.-> po;
+	architect -.-> developer;
 	architect -. &nbsp;abandon&nbsp; .-> echec;
-	architect -. &nbsp;continuer&nbsp; .-> test_agent;
+	architect -.-> test_agent;
 	correction_backend -. &nbsp;abandon&nbsp; .-> echec;
 	correction_backend -. &nbsp;continuer&nbsp; .-> qa_backend;
 	correction_docker -. &nbsp;abandon&nbsp; .-> echec;
@@ -44,7 +48,8 @@ graph TD;
 	correction_frontend -. &nbsp;abandon&nbsp; .-> echec;
 	correction_frontend -. &nbsp;continuer&nbsp; .-> qa_frontend;
 	developer -. &nbsp;abandon&nbsp; .-> echec;
-	developer -. &nbsp;continuer&nbsp; .-> qa_backend;
+	developer -.-> qa_backend;
+	developer -.-> test_agent;
 	dockerization -. &nbsp;abandon&nbsp; .-> echec;
 	dockerization -. &nbsp;continuer&nbsp; .-> validation_docker;
 	e2e -. &nbsp;fin&nbsp; .-> __end__;
@@ -54,6 +59,7 @@ graph TD;
 	frontend -. &nbsp;continuer&nbsp; .-> qa_frontend;
 	generation_e2e -. &nbsp;continuer&nbsp; .-> e2e;
 	generation_e2e -. &nbsp;abandon&nbsp; .-> echec;
+	po -.-> approbation;
 	po -. &nbsp;continuer&nbsp; .-> architect;
 	po -. &nbsp;abandon&nbsp; .-> echec;
 	qa_backend -. &nbsp;corriger&nbsp; .-> correction_backend;
@@ -65,8 +71,9 @@ graph TD;
 	qa_frontend -. &nbsp;abandon&nbsp; .-> echec;
 	revision_tests -. &nbsp;abandon&nbsp; .-> echec;
 	revision_tests -. &nbsp;continuer&nbsp; .-> qa_backend;
-	test_agent -. &nbsp;continuer&nbsp; .-> developer;
+	test_agent -.-> developer;
 	test_agent -. &nbsp;abandon&nbsp; .-> echec;
+	test_agent -.-> qa_backend;
 	validation_docker -. &nbsp;corriger&nbsp; .-> correction_docker;
 	validation_docker -. &nbsp;abandon&nbsp; .-> echec;
 	validation_docker -. &nbsp;ok&nbsp; .-> generation_e2e;

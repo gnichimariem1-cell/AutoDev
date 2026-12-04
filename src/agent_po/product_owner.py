@@ -27,11 +27,19 @@ les noms de champs, SANS accents ni caracteres speciaux) :
 IMPORTANT : les noms de champs doivent etre exactement "id", "titre", "description",
 "criteres_acceptation", "priorite" (AUCUN accent, AUCUNE apostrophe dans les noms de champs).
 
+Ajoute au meme JSON une liste "questions" : les choix que tu as faits SEUL parce que le besoin
+ne les precisait pas (de 0 a 5, les plus importants), chacun avec ce schema EXACT :
+{{"id": "Q1", "user_stories": ["US13"], "question": "... ?", "options": ["option appliquee", "autre option"], "choix": 0}}
+"choix" est l'indice de l'option que tes user stories appliquent. Ne pose pas de question sur ce
+que le besoin dit deja clairement. Si le besoin contient des « Precisions apres relecture »,
+applique-les et ne repose pas ces questions. Aucun choix fait seul : "questions": [].
+
 Besoin :
 {besoin_json}
 """
 
-CHAMPS_ATTENDUS = ["id", "titre", "description", "criteres_acceptation", "priorite", "user_stories"]
+CHAMPS_ATTENDUS = ["id", "titre", "description", "criteres_acceptation", "priorite", "user_stories",
+                   "questions", "question", "options", "choix"]
 
 
 def _cle_simplifiee(texte: str) -> str:
@@ -252,7 +260,47 @@ def _completer(sortie: SortiePO, manquantes: list[str]) -> SortiePO:
             criteres_acceptation=[f"La fonctionnalite « {fonctionnalite} » est disponible et fonctionne"],
             priorite="moyenne",
         ))
-    return SortiePO(user_stories=stories)
+    return SortiePO(user_stories=stories, questions=sortie.questions)
+
+
+PROMPT_MODIFICATION = """Tu es un Product Owner. L'application decrite par le besoin ci-dessous EXISTE DEJA,
+avec les User Stories actuelles ci-dessous. On te demande une modification. Mets a jour les User Stories :
+- garde a l'identique (meme id, meme texte) celles que la modification ne touche pas ;
+- modifie celles qu'elle touche (meme id) ;
+- ajoute les nouvelles a la suite, avec les ids suivants (US{prochain}, ...) ;
+- retire celles que la modification supprime explicitement.
+Reponds avec la liste COMPLETE a jour, au format JSON STRICT (rien d'autre que le JSON), schema EXACT :
+{{"user_stories": [{{"id": "US1", "titre": "...", "description": "...",
+"criteres_acceptation": ["..."], "priorite": "haute|moyenne|basse"}}],
+"questions": [{{"id": "Q1", "user_stories": ["US16"], "question": "... ?", "options": ["option appliquee", "autre option"], "choix": 0}}]}}
+Les noms de champs sont exactement ceux-la, sans accents. "questions" : les choix que tu as faits seul
+pour CETTE modification parce qu'elle ne les precisait pas (0 a 5) ; aucun : "questions": [].
+Si le besoin contient des « Precisions apres relecture », applique-les et ne repose pas ces questions.
+
+Demande de modification : « {demande} »
+
+User Stories actuelles :
+{actuelles_json}
+
+Besoin :
+{besoin_json}
+"""
+
+
+def _prochain_numero(sortie: SortiePO) -> int:
+    numeros = [int(m.group(1)) for us in sortie.user_stories if (m := re.fullmatch(r"US(\d+)", us.id))]
+    return max(numeros, default=0) + 1
+
+
+def modifier_user_stories(besoin: BesoinUtilisateur, actuelles: SortiePO) -> SortiePO:
+    """« Demander une modification » : les user stories actuelles mises a jour selon
+    besoin.demande_modification (les autres restent identiques, memes ids)."""
+    prompt = PROMPT_MODIFICATION.format(
+        prochain=_prochain_numero(actuelles), demande=besoin.demande_modification,
+        actuelles_json=actuelles.model_dump_json(indent=2, exclude={"questions"}),
+        besoin_json=besoin.model_dump_json(indent=2, exclude=CHAMPS_SUIVI_BESOIN),
+    ) + bloc_regles("product_owner")
+    return _demander(prompt)
 
 
 def generer_user_stories(besoin: BesoinUtilisateur) -> SortiePO:

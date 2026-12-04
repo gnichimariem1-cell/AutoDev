@@ -13,9 +13,22 @@ class BesoinUtilisateur(BaseModel):
     demande_verifiee: bool = False
     # Trace pour le rapport : demande d'origine et scenario choisi, vide sinon
     origine: str = ""
+    # True : le run s'arrete apres le Product Owner pour faire relire les user stories
+    relire_user_stories: bool = False
+    # Experience sur l'ordre des tests (onglet « Experience ») : "avant" = pipeline normal,
+    # "apres" = le Test Agent ecrit les tests apres le code, "sans" = aucun Test Agent
+    ordre_tests: Literal["avant", "apres", "sans"] = "avant"
+    # Experience : run dont les user stories et l'architecture sont reprises (vide : run normal)
+    experience_de: str = ""
+    # « Demander une modification » : run dont on repart (code, user stories...), ce qui doit
+    # changer, et le numero de la modification (« Labo IA · modification 2 »)
+    modification_de: str = ""
+    demande_modification: str = ""
+    numero_modification: int = 0
 
 # Champs de BesoinUtilisateur propres a AutoDev, jamais envoyes aux agents
-CHAMPS_SUIVI_BESOIN = {"demande_verifiee", "origine"}
+CHAMPS_SUIVI_BESOIN = {"demande_verifiee", "origine", "relire_user_stories", "ordre_tests", "experience_de",
+                       "modification_de", "demande_modification", "numero_modification"}
 
 
 class ScenarioDemande(BaseModel):
@@ -41,9 +54,20 @@ class UserStory(BaseModel):
     criteres_acceptation: list[str]
     priorite: Literal["haute", "moyenne", "basse"]
 
+class QuestionPO(BaseModel):
+    """Un choix que le Product Owner a fait seul, parce que la demande ne le precisait pas"""
+    id: str
+    user_stories: list[str] = []
+    question: str
+    options: list[str]
+    choix: int = 0  # option appliquee dans les user stories actuelles
+
+
 class SortiePO(BaseModel):
     """Sortie de l'Agent 2 (Product Owner)"""
     user_stories: list[UserStory]
+    # Choix a faire confirmer par l'utilisateur pendant la relecture
+    questions: list[QuestionPO] = []
 
 class SortieArchitecte(BaseModel):
     """Sortie de l'Architect Agent"""
@@ -91,6 +115,8 @@ class RapportQAFrontend(BaseModel):
     fichiers_verifies: list[str]
     succes: bool
     erreurs: list[str] = []
+    # Signales sans bloquer le run (ex : route d'API introuvable, Node absent)
+    avertissements: list[str] = []
 
 class SortieDockerization(BaseModel):
     """Sortie du Dockerization Agent"""

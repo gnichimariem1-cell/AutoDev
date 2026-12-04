@@ -3,6 +3,10 @@
 START -> po -> architect -> test_agent -> developer -> qa_backend -> frontend -> qa_frontend
       -> dockerization -> validation_docker -> generation_e2e -> e2e -> END
 
+Experience sur l'ordre des tests (besoin.ordre_tests, onglet « Experience ») :
+"apres" : architect -> developer -> test_agent -> qa_backend ;
+"sans" : architect -> developer -> qa_backend (verification du demarrage seulement).
+
 Apres les tests E2E (router_e2e) : "corriger" vers correction_e2e (qui reboucle sur e2e),
 "fin" vers END : les scenarios encore en echec apres MAX_TENTATIVES ne bloquent pas le run.
 
@@ -23,7 +27,8 @@ from langgraph.graph import StateGraph, START, END
 from src.agent_orchestrateur.etat import EtatPipeline, MAX_TENTATIVES
 from src.agent_orchestrateur import noeuds
 from src.agent_orchestrateur.routage import (
-    continuer_ou_abandonner, router_qa_backend, router_qa_frontend, router_validation_docker,
+    continuer_ou_abandonner, apres_po, apres_approbation, apres_architect, apres_test_agent, apres_developer,
+    router_qa_backend, router_qa_frontend, router_validation_docker,
     router_e2e,
 )
 
@@ -35,6 +40,8 @@ from src.agent_orchestrateur.routage import (
 LIMITE_RECURSION = 7 + 3 * (2 * MAX_TENTATIVES - 1) + 2 * MAX_TENTATIVES + 5
 # + generation_e2e, puis la boucle e2e / correction_e2e
 LIMITE_RECURSION += 2 * MAX_TENTATIVES
+# + l'approbation des user stories
+LIMITE_RECURSION += 2
 
 FICHIER_SCHEMA = Path("docs/pipeline.md")
 
@@ -59,6 +66,7 @@ def construire_graphe(checkpointer=None):
     graphe.add_node("e2e", noeuds.noeud_e2e)
     graphe.add_node("correction_e2e", noeuds.noeud_correction_e2e)
     graphe.add_node("echec", noeuds.noeud_echec)
+    graphe.add_node("approbation", noeuds.noeud_approbation)
 
     def enchainer(source: str, suivant: str):
         graphe.add_conditional_edges(source, continuer_ou_abandonner, {
@@ -66,10 +74,22 @@ def construire_graphe(checkpointer=None):
         })
 
     graphe.add_edge(START, "po")
-    enchainer("po", "architect")
-    enchainer("architect", "test_agent")
-    enchainer("test_agent", "developer")
-    enchainer("developer", "qa_backend")
+    # Relecture demandee : arret avant « approbation », puis Architect ou retour au Product Owner
+    graphe.add_conditional_edges("po", apres_po, {
+        "continuer": "architect", "approbation": "approbation", "abandon": "echec",
+    })
+    graphe.add_conditional_edges("approbation", apres_approbation, {"po": "po", "architect": "architect"})
+    # Ordre normal : Test Agent puis Developer. L'onglet « Experience » peut lancer le
+    # Test Agent apres le Developer, ou pas du tout (besoin.ordre_tests)
+    graphe.add_conditional_edges("architect", apres_architect, {
+        "test_agent": "test_agent", "developer": "developer", "abandon": "echec",
+    })
+    graphe.add_conditional_edges("test_agent", apres_test_agent, {
+        "developer": "developer", "qa_backend": "qa_backend", "abandon": "echec",
+    })
+    graphe.add_conditional_edges("developer", apres_developer, {
+        "qa_backend": "qa_backend", "test_agent": "test_agent", "abandon": "echec",
+    })
 
     graphe.add_conditional_edges("qa_backend", router_qa_backend, {
         "ok": "frontend", "corriger": "correction_backend",
@@ -98,7 +118,7 @@ def construire_graphe(checkpointer=None):
 
     graphe.add_edge("echec", END)
 
-    return graphe.compile(checkpointer=checkpointer)
+    return graphe.compile(checkpointer=checkpointer, interrupt_before=["approbation"])
 
 
 def schema_markdown() -> str:

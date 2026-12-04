@@ -18,23 +18,26 @@ import time
 import requests
 
 from src.common.logging_config import configurer_logging
-from src.agent_po.product_owner import generer_user_stories
+from src.agent_po.product_owner import generer_user_stories, modifier_user_stories
 from src.agent_po.analyse_demande import analyse_active, analyser_demande, resume_pour_le_journal
 from src.agent_architect.architect import generer_architecture
 from src.agent_dev.developer import generer_code, appliquer_corrections
 from src.agent_test.testeur import generer_plan_et_tests, reviser_tests, lire_tests, restaurer_tests
 from src.agent_frontend.frontend import generer_frontend, appliquer_corrections_frontend
-from src.agent_qa.qa import lancer_tests, lancer_tests_frontend
+from src.agent_qa.qa import lancer_tests, lancer_tests_frontend, verifier_demarrage
 from src.agent_dockerization.dockerization import (
     generer_dockerisation, appliquer_corrections_dockerisation, nommer_projet_compose,
 )
 from src.agent_validation_docker.validation_docker import valider_dockerisation
 from src.agent_e2e.e2e import (
     generer_tests_e2e, executer_tests_e2e, dossier_e2e, lire_tests_e2e, restaurer_tests_e2e,
-    cause_de_l_echec, consignes_de_correction, corriger_scenarios_e2e, destinataire, message_court,
+    cause_de_l_echec, consignes_de_correction, corriger_scenarios_e2e, destinataire, destinataires,
+    deja_en_echec, message_court,
 )
 from src.common.schemas import SortieAgentE2E, RapportE2E, EchecE2E, EssaiE2E
 from src.agent_orchestrateur.etat import EtatPipeline, MAX_TENTATIVES
+from src.agent_orchestrateur.routage import ordre_tests
+from src.agent_orchestrateur import modification as modif
 
 logger = configurer_logging()
 
@@ -100,25 +103,51 @@ def noeud_po(etat: EtatPipeline) -> dict:
         if analyse.clarte != "claire":
             return {"demande_a_preciser": analyse, "etape": "po",
                     "erreur": "Demande a preciser : " + resume_pour_le_journal(analyse)}
+    if besoin.modification_de and etat.get("user_stories_avant"):
+        # « Demander une modification » : on part TOUJOURS des user stories du run d'origine
+        # (meme apres des precisions), et on ne garde que ce qui change
+        avant = etat["user_stories_avant"]
+        logger.info("[1/9] Product Owner Agent : modification (%s)", besoin.demande_modification[:120])
+        user_stories = modifier_user_stories(besoin, avant)
+        changements = modif.comparer_user_stories(avant, user_stories)
+        logger.info("[1/9] Product Owner Agent : OK (%s)", modif.resume(changements))
+        return {"user_stories": user_stories, "changements_us": changements}
     logger.info("[1/9] Product Owner Agent : demarrage")
     user_stories = generer_user_stories(etat["besoin"])
     logger.info("[1/9] Product Owner Agent : OK (%d User Stories)", len(user_stories.user_stories))
     return {"user_stories": user_stories}
 
 
+def _modification(etat: EtatPipeline, dossier: str = "") -> dict:
+    """{"modification": consigne} pour un run « Demander une modification », sinon {}."""
+    texte = modif.bloc_modification(etat, dossier)
+    return {"modification": texte} if texte else {}
+
+
 @_proteger("architect")
 def noeud_architect(etat: EtatPipeline) -> dict:
     logger.info("[2/9] Architect Agent : demarrage")
-    architecture = generer_architecture(etat["user_stories"])
+    texte_modif = modif.bloc_modification(etat)
+    architecture = (generer_architecture(etat["user_stories"], modification=texte_modif,
+                                         architecture_actuelle=etat.get("architecture_avant"))
+                    if texte_modif else generer_architecture(etat["user_stories"]))
     logger.info("[2/9] Architect Agent : OK (stack : %s)", ", ".join(architecture.stack_technique))
     return {"architecture": architecture}
 
 
 @_proteger("test_agent")
 def noeud_test_agent(etat: EtatPipeline) -> dict:
-    logger.info("[3/9] Test Agent : demarrage (plan de test et tests ecrits avant le code)")
+    apres_le_code = ordre_tests(etat) == "apres"
+    logger.info("[3/9] Test Agent : demarrage (plan de test et tests ecrits %s le code)",
+                "apres" if apres_le_code else "avant")
+    texte_modif = modif.bloc_modification(etat, etat["dossier_backend"])
     plan = generer_plan_et_tests(etat["user_stories"], etat["dossier_backend"], architecture=etat.get("architecture"),
-                                 besoin=etat.get("besoin"))
+                                 besoin=etat.get("besoin"), code_existe=apres_le_code,
+                                 **({"modification": texte_modif} if texte_modif else {}))
+    if texte_modif and etat.get("plan_tests_avant"):
+        # Les anciens cas des user stories non touchees, plus ceux des user stories touchees
+        plan = plan.model_copy(update={"cas": modif.fusionner_cas(
+            etat["plan_tests_avant"].cas, plan.cas, modif.ids_touches(etat["changements_us"]))})
     logger.info("[3/9] Test Agent : OK (%d cas de test, %d fichiers)", len(plan.cas), len(plan.fichiers_tests))
     return {"plan_tests": plan, "tests_originaux": lire_tests(etat["dossier_backend"])}
 
@@ -127,7 +156,8 @@ def noeud_test_agent(etat: EtatPipeline) -> dict:
 def noeud_developer(etat: EtatPipeline) -> dict:
     logger.info("[4/9] Developer Agent : demarrage")
     sortie_dev = generer_code(etat["user_stories"], etat["dossier_backend"], architecture=etat["architecture"],
-                              besoin=etat.get("besoin"))
+                              besoin=etat.get("besoin"), tests_avant=ordre_tests(etat) == "avant",
+                              **_modification(etat, etat["dossier_backend"]))
     logger.info("[4/9] Developer Agent : OK (%d fichiers generes)", len(sortie_dev.fichiers_generes))
     return {"sortie_dev": sortie_dev}
 
@@ -139,7 +169,9 @@ def noeud_qa_backend(etat: EtatPipeline) -> dict:
     # Les tests appartiennent au Test Agent : si un autre agent les a modifies,
     # supprimes ou en a ajoute, on remet les originaux avant de les lancer.
     touches = restaurer_tests(etat["dossier_backend"], etat["tests_originaux"]) if etat.get("tests_originaux") else []
-    rapport = lancer_tests(etat["dossier_backend"])
+    # Experience « sans Test Agent » : aucun test de l'API, on verifie seulement que l'API se charge
+    sans_tests = ordre_tests(etat) == "sans"
+    rapport = verifier_demarrage(etat["dossier_backend"]) if sans_tests else lancer_tests(etat["dossier_backend"])
     if touches:
         logger.warning("[5/9] QA Agent backend : tests modifies par la correction, originaux restaures : %s", touches)
         rapport = rapport.model_copy(update={"succes": False, "erreurs": rapport.erreurs + [
@@ -178,7 +210,7 @@ def noeud_frontend(etat: EtatPipeline) -> dict:
     sortie_frontend = generer_frontend(
         etat["user_stories"], etat["dossier_backend"], etat["dossier_frontend"],
         architecture=etat.get("architecture"), organisation_interface=etat["besoin"].structure_projet,
-        besoin=etat["besoin"],
+        besoin=etat["besoin"], **_modification(etat, etat["dossier_frontend"]),
     )
     logger.info("[6/9] Frontend Agent : OK (%d fichiers generes)", len(sortie_frontend.fichiers_generes))
     return {"sortie_frontend": sortie_frontend}
@@ -188,7 +220,7 @@ def noeud_frontend(etat: EtatPipeline) -> dict:
 def noeud_qa_frontend(etat: EtatPipeline) -> dict:
     tentative = etat.get("tentative_frontend", 0) + 1
     logger.info("[7/9] QA Agent frontend : tentative %d/%d", tentative, MAX_TENTATIVES)
-    rapport = lancer_tests_frontend(etat["dossier_frontend"])
+    rapport = lancer_tests_frontend(etat["dossier_frontend"], etat.get("dossier_backend"))
     if rapport.succes:
         logger.info("[7/9] QA Agent frontend : OK (%d fichiers verifies)", len(rapport.fichiers_verifies))
     return {"rapport_frontend": rapport, "tentative_frontend": tentative, "etape": "frontend"}
@@ -257,7 +289,11 @@ def noeud_generation_e2e(etat: EtatPipeline) -> dict:
     logger.info("[E2E] Agent E2E : demarrage (scenarios API et navigateur)")
     dossier = dossier_e2e(etat["dossier_docker"])
     plan = generer_tests_e2e(etat["user_stories"], _demande_complete(etat["besoin"]),
-                             etat["dossier_backend"], dossier, dossier_frontend=etat["dossier_frontend"])
+                             etat["dossier_backend"], dossier, dossier_frontend=etat["dossier_frontend"],
+                             **_modification(etat, dossier))
+    if _modification(etat) and etat.get("plan_e2e_avant") and etat["plan_e2e_avant"].scenarios:
+        plan = plan.model_copy(update={"scenarios": modif.fusionner_cas(
+            etat["plan_e2e_avant"].scenarios, plan.scenarios, modif.ids_touches(etat["changements_us"]))})
     logger.info("[E2E] Agent E2E : OK (%d scenarios)", len(plan.scenarios))
     # Version de reference des scenarios : un autre agent ne pourra pas les modifier
     return {"plan_e2e": plan, "e2e_originaux": lire_tests_e2e(dossier)}
@@ -273,13 +309,19 @@ def _controles_apres_correction(etat: EtatPipeline, maj: dict) -> list[EchecE2E]
     echecs = []
     if etat.get("tests_originaux"):
         restaurer_tests(etat["dossier_backend"], etat["tests_originaux"])
-    qa = lancer_tests(etat["dossier_backend"])
+    # Experience « sans Test Agent » : pas de tests, on verifie seulement que l'API se charge
+    sans_tests = ordre_tests(etat) == "sans"
+    qa = verifier_demarrage(etat["dossier_backend"]) if sans_tests else lancer_tests(etat["dossier_backend"])
     maj["rapport_backend"] = qa
-    if not qa.succes:
+    if not qa.succes and sans_tests:
+        echecs.append(EchecE2E(id="chargement de l'API", type="api", test="backend/", cause="application",
+                               message="L'API ne se charge plus apres la correction :\n"
+                                       + "\n".join(qa.erreurs)[-1500:]))
+    elif not qa.succes:
         echecs.append(EchecE2E(id="tests unitaires", type="api", test="backend/tests/", cause="application",
                                message="Les tests unitaires du backend ne passent plus apres la correction :\n"
                                        + "\n".join(qa.erreurs)[-1500:]))
-    qa_front = lancer_tests_frontend(etat["dossier_frontend"])
+    qa_front = lancer_tests_frontend(etat["dossier_frontend"], etat.get("dossier_backend"))
     maj["rapport_frontend"] = qa_front
     if not qa_front.succes:
         echecs.append(EchecE2E(id="QA frontend", type="interface", test="frontend/", cause="application",
@@ -290,11 +332,12 @@ def _controles_apres_correction(etat: EtatPipeline, maj: dict) -> list[EchecE2E]
 
 def _avec_essai(rapport: RapportE2E, etat: EtatPipeline, tentative: int) -> RapportE2E:
     """Ajoute cet essai a l'historique du run et ecrit chaque echec dans le journal."""
-    echecs = [EchecE2E(id=e.id, type=e.type, test=e.test, message=message_court(e.message), cause=destinataire(e))
-              for e in rapport.echecs]
+    precedents = list(getattr(etat.get("rapport_e2e"), "essais", None) or []) if tentative > 1 else []
+    deja = deja_en_echec(precedents)
+    echecs = [EchecE2E(id=e.id, type=e.type, test=e.test, message=message_court(e.message),
+                       cause=destinataire(e, e.id in deja)) for e in rapport.echecs]
     for echec in echecs:
         logger.warning("[E2E]   %s (%s -> %s) : %s", echec.id, echec.type, echec.cause, echec.message)
-    precedents = list(getattr(etat.get("rapport_e2e"), "essais", None) or []) if tentative > 1 else []
     essai = EssaiE2E(numero=tentative, reussis=rapport.reussis, total=rapport.total, echecs=echecs)
     return rapport.model_copy(update={"essais": precedents + [essai]})
 
@@ -356,8 +399,12 @@ def noeud_correction_e2e(etat: EtatPipeline) -> dict:
     - l'application ne fait pas ce qui est attendu -> Developer (API) ou Frontend Agent (interface)."""
     rapport = etat["rapport_e2e"]
     groupes = {"scenario": [], "api": [], "interface": []}
+    # Un scenario d'interface deja en echec a un essai precedent : le Frontend n'a pas suffi
+    deja = deja_en_echec((rapport.essais or [])[:-1])
+    groupe_de = {"Agent E2E": "scenario", "Developer": "api", "Frontend": "interface"}
     for echec in rapport.echecs:
-        groupes["scenario" if cause_de_l_echec(echec) == "scenario" else echec.type].append(echec)
+        for qui in destinataires(echec, echec.id in deja):
+            groupes[groupe_de[qui]].append(echec)
     logger.warning("[E2E] Tests E2E : echec tentative %d/%d — correction en cours — scenarios : %s, API : %s, "
                    "interface : %s", etat["tentative_e2e"], MAX_TENTATIVES,
                    *([e.id for e in groupes[g]] for g in ("scenario", "api", "interface")))
@@ -382,6 +429,14 @@ _RAPPORTS_PAR_ETAPE = {
     "docker": ("rapport_validation_docker", "tentative_docker"),
     "e2e": ("rapport_e2e", "tentative_e2e"),
 }
+
+
+def noeud_approbation(etat: EtatPipeline) -> dict:
+    """Le graphe s'arrete AVANT ce noeud (interrupt_before) : il ne tourne qu'apres
+    l'approbation ou le renvoi des user stories, depuis « Runs existants »."""
+    logger.info("Relecture des user stories : %s",
+                "renvoi au Product Owner" if etat.get("renvoyer_po") else "approuvees")
+    return {}
 
 
 def noeud_echec(etat: EtatPipeline) -> dict:

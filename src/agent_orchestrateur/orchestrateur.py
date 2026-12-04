@@ -41,6 +41,8 @@ from src.common.schemas import BesoinUtilisateur
 from src.common.logging_config import configurer_logging
 from src.agent_orchestrateur.graphe import construire_graphe, LIMITE_RECURSION
 from src.agent_orchestrateur.sauvegarde import creer_checkpointer
+from src.agent_orchestrateur import instantanes
+from src.agent_orchestrateur.experience import titre_affiche
 
 logger = configurer_logging()
 
@@ -89,15 +91,79 @@ def _config(id_run: str) -> dict:
     return {"configurable": {"thread_id": id_run}, "recursion_limit": LIMITE_RECURSION}
 
 
+# --- Arreter un run apres l'etape en cours ---
+# Ids des runs dont l'arret a ete demande depuis la Vue : _suivre le lit apres
+# chaque etape. L'etape en cours se termine (rien n'est perdu), la suivante ne
+# demarre pas ; le run reste INTERROMPU et se reprend la ou il s'est arrete.
+# Valeur : le noeud apres lequel s'arreter, ou None pour « apres l'etape en cours ».
+_ARRETS_DEMANDES: dict[str, str | None] = {}
+
+
+def demander_arret(id_run: str, apres: str | None = None) -> None:
+    """Arret du run a la fin de l'etape en cours (apres=None), ou a la fin de l'etape
+    apres (un noeud du graphe, ex : "frontend") ; une nouvelle demande remplace l'ancienne."""
+    if id_run:
+        _ARRETS_DEMANDES[id_run] = apres
+        logger.info("Arret demande pour le run '%s' (%s)", id_run,
+                    f"apres l'etape '{apres}'" if apres else "a la fin de l'etape en cours")
+
+
+def annuler_arret(id_run: str) -> None:
+    _ARRETS_DEMANDES.pop(id_run, None)
+
+
+def arret_demande(id_run: str) -> bool:
+    return id_run in _ARRETS_DEMANDES
+
+
+def arret_cible(id_run: str) -> str | None:
+    """Le noeud apres lequel le run s'arretera (None : apres l'etape en cours)."""
+    return _ARRETS_DEMANDES.get(id_run)
+
+
+def _enregistrer_version(etat: dict, id_run: str, noeud: str) -> None:
+    """Version du code apres l'etape, reliee a la sauvegarde LangGraph
+    prise juste apres : un rejeu a partir de l'etape suivante remet ce code."""
+    try:
+        checkpoint = GRAPHE.get_state({"configurable": {"thread_id": id_run}}).config["configurable"].get("checkpoint_id")
+        instantanes.enregistrer(etat.get("dossier_docker", "output"), id_run, noeud, checkpoint=checkpoint)
+    except Exception as exc:  # une version manquee ne doit jamais arreter le run
+        logger.warning("Version du code non enregistree apres '%s' : %s", noeud, exc)
+
+
 def _suivre(entree, config: dict, etat: dict):
     """Execute le graphe et renvoie (noeud termine, etat courant) apres chaque noeud.
     stream_mode="updates" : chaque evenement contient les cles modifiees par le
     noeud ; l'etat n'ayant pas de reducer, les fusionner suffit a obtenir l'etat
-    complet (identique a celui renvoye par GRAPHE.invoke)."""
-    for evenement in GRAPHE.stream(entree, config=config, stream_mode="updates"):
+    complet (identique a celui renvoye par GRAPHE.invoke).
+    Apres chaque noeud : une version du code est enregistree, puis, si un arret a
+    ete demande, le run s'arrete la (evenement "arret" ; etat["_arrete"] = derniere
+    etape terminee, etat["_interrompu"] = etape qui n'a pas demarre)."""
+    id_run = config["configurable"]["thread_id"]
+    annuler_arret(id_run)  # une demande restee d'un run precedent ne compte pas
+    # durability="sync" : la sauvegarde de chaque etape est ecrite avant que l'etape
+    # suivante demarre, et avant que l'evenement arrive ici (la version du code y est reliee)
+    for evenement in GRAPHE.stream(entree, config=config, stream_mode="updates", durability="sync"):
         for noeud, mise_a_jour in evenement.items():
+            if noeud == "__interrupt__":  # arret avant l'approbation : signale juste apres
+                continue
             etat.update(mise_a_jour or {})
+            if noeud != "echec":
+                _enregistrer_version(etat, id_run, noeud)
             yield noeud, etat
+            a_arreter = arret_demande(id_run) and arret_cible(id_run) in (None, noeud)
+            suivante = GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next if a_arreter else ()
+            if suivante:  # arret demande, et le run n'est pas fini
+                annuler_arret(id_run)
+                etat["_arrete"], etat["_interrompu"] = noeud, suivante[0]
+                logger.info("=== Run '%s' arrete a la demande apres l'etape '%s' ===", id_run, noeud)
+                yield "arret", etat
+                return
+    annuler_arret(id_run)
+    if en_attente_d_approbation(config["configurable"]["thread_id"]):
+        etat["_a_approuver"] = True
+        yield "approbation", etat
+        return
 
     if etat["succes"]:
         logger.info("=== Run termine avec SUCCES pour '%s' ===", etat["besoin"].titre_projet)
@@ -120,7 +186,52 @@ def executer_pipeline_en_direct(besoin: BesoinUtilisateur, dossier_backend="outp
         "dossier_docker": dossier_docker,
         "succes": True,
     }
+    if besoin.experience_de:
+        yield from _demarrer_experience(etat, besoin.experience_de)
+        return
+    if besoin.modification_de:
+        yield from _demarrer_modification(etat, besoin.modification_de)
+        return
     yield from _suivre(dict(etat), _config(id_run), etat)
+
+
+# Ce qu'un run « Demander une modification » reprend du run d'origine (en plus de son code)
+# (rangees sous « <cle>_avant » : l'affichage ne doit pas croire ces etapes deja faites)
+CLES_REPRISES_MODIFICATION = ("user_stories", "architecture", "plan_tests", "plan_e2e")
+
+
+def _demarrer_modification(etat: dict, id_origine: str):
+    """« Demander une modification » : le nouveau run repart du code de la derniere version du
+    run d'origine (remis dans output/), de ses user stories, de son architecture, de son plan
+    de test et de ses scenarios E2E. Le Product Owner commence : il ne met a jour que les user
+    stories touchees, puis le run s'arrete pour faire approuver les changements."""
+    origine = etat_du_run(id_origine)
+    versions = instantanes.lire_versions(id_origine)
+    if not origine.get("user_stories") or not versions:
+        raise RepriseImpossible(f"Le run '{id_origine}' n'a pas de user stories ou de code a reprendre.")
+    restaure = instantanes.restaurer(etat["dossier_docker"], id_origine, versions[-1]["n"])
+    etat.update({f"{cle}_avant": origine[cle] for cle in CLES_REPRISES_MODIFICATION if origine.get(cle) is not None})
+    instantanes.enregistrer(etat["dossier_docker"], etat["id_run"], "depart",
+                            libelle=f"code du run d'origine (version {versions[-1]['n']})")
+    logger.info("=== Modification '%s' du run '%s' : code repris (%d fichiers), demande : %s ===",
+                etat["id_run"], id_origine, restaure["reecrits"], etat["besoin"].demande_modification[:200])
+    yield from _suivre(dict(etat), _config(etat["id_run"]), etat)
+
+
+def _demarrer_experience(etat: dict, id_depart: str):
+    """Run de l'experience sur l'ordre des tests : il reprend les user stories et
+    l'architecture du run de depart (ni refaites ni repayees) et commence apres
+    l'Architect. Une premiere version du code (« depart ») note l'heure du debut."""
+    depart = etat_du_run(id_depart)
+    if not depart.get("user_stories") or not depart.get("architecture"):
+        raise RepriseImpossible(f"Le run '{id_depart}' n'a pas d'user stories et d'architecture a reprendre.")
+    etat.update(user_stories=depart["user_stories"], architecture=depart["architecture"])
+    config = _config(etat["id_run"])
+    GRAPHE.update_state(config, dict(etat), as_node="architect")
+    instantanes.enregistrer(etat["dossier_docker"], etat["id_run"], "depart", libelle="départ de l'expérience")
+    logger.info("=== Experience '%s' (%s) : user stories et architecture reprises de '%s' ===",
+                etat["id_run"], etat["besoin"].ordre_tests, id_depart)
+    yield from _suivre(None, config, etat)
 
 
 def executer_pipeline(besoin: BesoinUtilisateur, dossier_backend="output/backend", dossier_frontend="output/frontend", dossier_docker="output"):
@@ -199,6 +310,13 @@ ETAPES_REJOUABLES = {
 }
 
 
+def etapes_atteintes(id_run: str) -> set[str]:
+    """Noeuds que le run a atteints (un run de l'experience commence au Developer ou au
+    Test Agent : on ne peut pas le relancer a partir du Product Owner)."""
+    config = {"configurable": {"thread_id": id_run}}
+    return {s.next[0] for s in GRAPHE.get_state_history(config) if s.next}
+
+
 def point_de_rejeu(id_run: str, etape: str):
     """Renvoie la sauvegarde prise juste AVANT la premiere execution de l'etape
     (noeud du graphe) dans le run id_run : tout ce qui precede est reutilise,
@@ -236,8 +354,49 @@ def rejouer_pipeline_en_direct(id_run: str, etape: str):
     LangGraph cree une nouvelle branche a partir de la sauvegarde choisie."""
     sauvegarde = point_de_rejeu(id_run, etape)
     logger.info("=== Rejeu du run '%s' a partir de l'etape %s ===", id_run, etape)
+    remettre_code_avant(id_run, sauvegarde)
     config = dict(sauvegarde.config, recursion_limit=LIMITE_RECURSION)
     yield from _suivre(None, config, dict(sauvegarde.values))
+
+
+def remettre_code_avant(id_run: str, sauvegarde) -> str:
+    """Avant un rejeu : remet output/ tel qu'il etait juste avant l'etape rejouee
+    (version enregistree apres l'etape precedente). Le code actuel est d'abord
+    garde comme version, pour pouvoir y revenir. Renvoie ce qui a ete fait."""
+    dossier = sauvegarde.values.get("dossier_docker", "output")
+    version = instantanes.version_du_checkpoint(id_run, sauvegarde.config["configurable"].get("checkpoint_id"))
+    if version is None:
+        logger.info("Aucune version du code enregistree avant cette etape : output/ n'est pas remis en arriere.")
+        return "aucune version"
+    instantanes.enregistrer(dossier, id_run, "avant_rejeu", libelle="avant le rejeu")
+    resultat = instantanes.restaurer(dossier, id_run, version["n"])
+    logger.info("Code remis a la version n° %s (apres '%s') : %s fichier(s) reecrit(s), %s efface(s)",
+                version["n"], version["etape"], resultat["reecrits"], resultat["effaces"])
+    return f"version n° {version['n']}"
+
+
+def versions_du_code(id_run: str) -> list[dict]:
+    """Les versions du code du run, de la plus recente a la plus ancienne."""
+    return list(reversed(instantanes.lire_versions(id_run)))
+
+
+def restaurer_version(id_run: str, numero: int) -> dict:
+    """Remet output/ a la version numero du run (sans relancer d'agent). Le code
+    actuel est d'abord garde comme nouvelle version. Refuse si les fichiers du run
+    ont ete archives par un run plus recent (on ecraserait un autre projet)."""
+    valeurs = etat_du_run(id_run)
+    if not valeurs:
+        raise RepriseImpossible(f"Aucun run '{id_run}' dans les sauvegardes.")
+    dossier = valeurs.get("dossier_docker", "output")
+    marqueur = Path(dossier) / FICHIER_ID_RUN
+    if marqueur.exists() and marqueur.read_text().strip() != id_run:
+        raise RepriseImpossible(
+            f"Les fichiers de '{id_run}' ont ete archives par le run '{marqueur.read_text().strip()}' : "
+            "output/ contient un autre projet.")
+    gardee = instantanes.enregistrer(dossier, id_run, "avant_restauration", libelle="avant la restauration")
+    resultat = instantanes.restaurer(dossier, id_run, int(numero))
+    logger.info("Run '%s' : code remis a la version n° %s", id_run, numero)
+    return dict(resultat, gardee=gardee["n"] if gardee else None)
 
 
 # --- Historique des runs (onglet « Runs existants » de la Vue) ---
@@ -250,7 +409,35 @@ def _date_du_run(id_run: str) -> str:
 
 def etat_du_run(id_run: str) -> dict:
     """Dernier etat sauvegarde du run (vide s'il est inconnu)."""
-    return dict(GRAPHE.get_state({"configurable": {"thread_id": id_run}}).values or {})
+    snapshot = GRAPHE.get_state({"configurable": {"thread_id": id_run}})
+    etat = dict(snapshot.values or {})
+    if snapshot.next == ("approbation",):
+        etat["_a_approuver"] = True
+    elif snapshot.next and etat:
+        etat["_interrompu"] = snapshot.next[0]  # arrete avant cette etape (a la demande ou application fermee)
+    return etat
+
+
+def en_attente_d_approbation(id_run: str) -> bool:
+    """Le run s'est arrete apres le Product Owner : ses user stories attendent d'etre relues."""
+    return GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next == ("approbation",)
+
+
+def preparer_approbation(id_run: str, precisions: str = "") -> None:
+    """Avant de reprendre un run en attente : sans precisions, il continue a l'Architect ;
+    avec des precisions, elles sont ajoutees a la demande et le Product Owner refait
+    les user stories (puis le run s'arrete de nouveau pour la relecture)."""
+    if not en_attente_d_approbation(id_run):
+        raise RepriseImpossible(f"Le run '{id_run}' n'attend pas d'approbation.")
+    config = {"configurable": {"thread_id": id_run}}
+    precisions = (precisions or "").strip()
+    mise_a_jour = {"renvoyer_po": bool(precisions)}
+    if precisions:
+        besoin = GRAPHE.get_state(config).values["besoin"]
+        mise_a_jour["besoin"] = besoin.model_copy(update={
+            "description": besoin.description.rstrip()
+            + "\n\nPrecisions apres relecture des user stories : " + precisions})
+    GRAPHE.update_state(config, mise_a_jour)
 
 
 def etapes_non_effectuees(valeurs) -> list[str]:
@@ -264,12 +451,14 @@ def etapes_non_effectuees(valeurs) -> list[str]:
     if (e2e is not None and not getattr(e2e, "docker_disponible", True)
             and "desactiv" not in " ".join(getattr(e2e, "erreurs", []) or []).lower()):
         sautees.append("e2e")
+    if e2e is not None and getattr(e2e, "docker_disponible", True) and getattr(e2e, "navigateur", True) is False:
+        sautees.append("interface")  # Chromium absent : seuls les scenarios API ont ete lances
     return sautees
 
 
 def historique_runs(limite: int = 30) -> list[dict]:
     """Les runs sauvegardes, du plus recent au plus ancien. Pour chacun :
-    id_run, titre, date, statut (SUCCES, ECHEC, PLANTAGE, INTERROMPU),
+    id_run, titre, date, statut (SUCCES, VALIDATION INCOMPLETE, ECHECS E2E, BLOCAGE MACHINE, ECHEC, PLANTAGE, INTERROMPU),
     etape (ou il s'est arrete), archive (fichiers deplaces par un run plus recent)."""
     saver = GRAPHE.checkpointer
     if hasattr(saver, "setup"):
@@ -288,13 +477,19 @@ def historique_runs(limite: int = 30) -> list[dict]:
             statut, etape = "A PRECISER", "po"
         elif valeurs.get("erreur"):
             statut, etape = "PLANTAGE", valeurs.get("etape", "")
+        elif snapshot.next == ("approbation",):
+            statut, etape = "A APPROUVER", "po"
         elif snapshot.next:
             statut, etape = "INTERROMPU", snapshot.next[0]
         elif valeurs.get("succes"):
             sautees = etapes_non_effectuees(valeurs)
             if sautees:
-                statut = "SUCCES PARTIEL"
-                etape = "docker (non effectuee)" if "docker" in sautees else "e2e (non effectues)"
+                statut = "VALIDATION INCOMPLETE"
+                etape = ("docker (non effectuee)" if "docker" in sautees
+                         else "e2e (non effectues)" if "e2e" in sautees else "e2e (interface non testee)")
+            elif getattr(valeurs.get("rapport_e2e"), "echecs", None):
+                # Des scenarios echouent encore apres toutes les corrections : pas un succes
+                statut, etape = "ECHECS E2E", "e2e"
             else:
                 statut, etape = "SUCCES", ""
         else:
@@ -305,10 +500,16 @@ def historique_runs(limite: int = 30) -> list[dict]:
             e2e = valeurs.get("rapport_e2e")
             if etape == "e2e" and e2e is not None and getattr(e2e, "erreur_environnement", False):
                 etape = "e2e (machine)"
+            if str(etape).endswith("(machine)"):
+                statut = "BLOCAGE MACHINE"  # probleme de la machine, pas du code genere
         marqueur = Path(valeurs.get("dossier_docker", "output")) / FICHIER_ID_RUN
         archive = marqueur.exists() and marqueur.read_text().strip() != id_run
         besoin = valeurs.get("besoin")
-        runs.append({"id_run": id_run, "titre": besoin.titre_projet if besoin else id_run,
+        runs.append({"id_run": id_run, "titre": titre_affiche(besoin) if besoin else id_run,
+                     "experience_de": getattr(besoin, "experience_de", "") if besoin else "",
+                     "modification_de": getattr(besoin, "modification_de", "") if besoin else "",
+                     "ordre_tests": getattr(besoin, "ordre_tests", "avant") if besoin else "avant",
+                     "architecture": bool(valeurs.get("architecture")),
                      "date": _date_du_run(id_run), "statut": statut, "etape": etape, "archive": archive})
     return runs
 

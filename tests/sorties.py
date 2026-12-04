@@ -12,6 +12,13 @@ BESOIN = BesoinUtilisateur(titre_projet="Todo App", description="y", utilisateur
 USER_STORIES = SortiePO(user_stories=[UserStory(
     id="US1", titre="Creer une tache", description="...", criteres_acceptation=["ok"], priorite="haute",
 )])
+# « Demander une modification » : US1 modifiee, US2 ajoutee
+USER_STORIES_MODIFIEES = SortiePO(user_stories=[
+    UserStory(id="US1", titre="Creer une tache", description="... avec une date limite",
+              criteres_acceptation=["ok", "date limite facultative"], priorite="haute"),
+    UserStory(id="US2", titre="Exporter les taches en PDF", description="...", criteres_acceptation=["pdf"],
+              priorite="moyenne"),
+])
 ARCHITECTURE = SortieArchitecte(stack_technique=["FastAPI"], structure_modules=["app/main.py"], justification="...")
 PLAN_TESTS = SortieTestAgent(cas=[CasDeTest(
     id="T01", user_story="US1", scenario="Creer une tache valide", methode="POST", route="/tasks",
@@ -22,6 +29,7 @@ SORTIE_FRONTEND = SortieFrontend(fichiers_generes=["index.html"], resume_techniq
 SORTIE_DOCKER = SortieDockerization(fichiers_generes=["Dockerfile"], resume_technique="docker genere")
 
 QA_OK = RapportQA(tests_passes=5, tests_echoues=0, couverture_pct=90, succes=True)
+QA_DEMARRAGE = RapportQA(tests_passes=0, tests_echoues=0, couverture_pct=0, succes=True)
 QA_KO = RapportQA(tests_passes=2, tests_echoues=3, couverture_pct=40, succes=False, erreurs=["e1"])
 FE_OK = RapportQAFrontend(fichiers_verifies=["index.html"], succes=True)
 FE_KO = RapportQAFrontend(fichiers_verifies=["index.html"], succes=False, erreurs=["erreur JS"])

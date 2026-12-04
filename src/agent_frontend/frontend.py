@@ -55,9 +55,10 @@ def generer_frontend(
     architecture: SortieArchitecte | None = None,
     organisation_interface: str = "",
     besoin: BesoinUtilisateur | None = None,
+    modification: str = "",
 ) -> SortieFrontend:
     Path(dossier_sortie).mkdir(parents=True, exist_ok=True)
-    prompt = PROMPT_TEMPLATE.format(
+    prompt = modification + PROMPT_TEMPLATE.format(
         dossier_sortie=dossier_sortie,
         dossier_backend=dossier_backend,
         user_stories_json=user_stories.model_dump_json(indent=2),

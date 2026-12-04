@@ -170,7 +170,7 @@ def test_suivi_affiche_le_run_des_le_debut(monkeypatch):
     quand meme montrer un run EN COURS, pas « Aucun run en cours »."""
     from src.agent_form import app
     monkeypatch.setattr(app, "_run_actif", SimpleNamespace(id_run="", termine=False, debut=0, debut_etape=0))
-    html = app.vue_suivi(None)
+    html = "".join(app.vue_suivi(None))
     assert "EN COURS" in html and "Aucun run en cours" not in html
     assert "Le Product Owner" in html  # premiere etape en cours
 
@@ -191,7 +191,7 @@ def test_clic_sur_le_run_qui_tourne(agents, monkeypatch):
 def test_suivi_sans_run_qui_tourne(monkeypatch):
     from src.agent_form import app
     monkeypatch.setattr(app, "_run_actif", None)
-    assert "Aucun run en cours" in app.vue_suivi(None)
+    assert "Aucun run en cours" in "".join(app.vue_suivi(None))
 
 
 def test_debut_de_relance_efface_l_ancien_rapport(monkeypatch):

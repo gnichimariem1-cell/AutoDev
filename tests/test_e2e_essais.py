@@ -46,3 +46,27 @@ def test_essais_affiches(tmp_path):
     assert "&lt;alerte&gt; absente" in detail and "tout passe" in detail
     sans_echec = dict(resultat, rapport_e2e=E2E_OK.model_copy(update={"essais": [EssaiE2E(numero=1, reussis=2, total=2)]}))
     assert "Essais des Tests E2E" not in app._details(sans_echec)
+
+
+PDF = ("E       AssertionError: « Sans précision Ōmega » absent ou accents altérés dans le PDF : Comparaison\n"
+       "test_interface_e2e.py:812: AssertionError")
+
+
+def test_fichier_telecharge_faux_envoye_au_developer_et_au_frontend():
+    """Le contenu d'un fichier telecharge (ici un PDF) est en general fabrique par l'API :
+    le Frontend seul ne pouvait pas le corriger."""
+    echec = EchecE2E(id="E36", type="interface", test="test_interface_e2e.py::test_E36", message=PDF)
+    assert e2e.destinataires(echec) == ["Developer", "Frontend"]
+    assert e2e.destinataire(echec) == "Developer + Frontend"
+    consignes = e2e.consignes_de_correction([echec], "api")
+    assert "fichiers telecharges" in consignes[0] and "E36" in consignes[1]
+
+
+def test_interface_encore_en_echec_apres_le_frontend_va_aussi_au_developer(agents):
+    agents.executer_tests_e2e.side_effect = [E2E_KO_INTERFACE, E2E_KO_INTERFACE, E2E_OK]
+    resultat = executer_pipeline(BESOIN)
+    essais = resultat["rapport_e2e"].essais
+    assert essais[0].echecs[0].cause == "Frontend"
+    assert essais[1].echecs[0].cause == "Developer + Frontend"
+    assert agents.appliquer_corrections_frontend.call_count == 2
+    assert agents.appliquer_corrections.call_count == 1  # le Developer, a la 2e correction seulement

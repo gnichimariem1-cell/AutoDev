@@ -23,7 +23,9 @@ conteneur AutoDev, pour que le navigateur se comporte comme celui d'un utilisate
    - le code du scenario plante (erreur Python dans le test) -> l'Agent E2E corrige
      son scenario, sans changer ce qu'il verifie ;
    - l'application ne fait pas ce qui est attendu : scenario API -> Developer,
-     scenario d'interface -> Frontend Agent.
+     scenario d'interface -> Frontend Agent ; mais un fichier telecharge (PDF, CSV...)
+     faux, ou un scenario d'interface que le Frontend n'a pas su reparer, part au
+     Developer ET au Frontend (la cause peut etre dans l'API).
    Les scenarios sont proteges (restaurer_tests_e2e) : un autre agent ne peut pas
    les modifier pour les faire passer.
 
@@ -280,15 +282,24 @@ Quand les fichiers sont ecrits, reponds UNIQUEMENT avec ce JSON, sans texte auto
 
 
 def generer_tests_e2e(user_stories: SortiePO, demande: str, dossier_backend: str = "output/backend",
-                      dossier: str = "output/e2e", dossier_frontend: str = "output/frontend") -> SortieAgentE2E:
-    """L'Agent E2E ecrit les scenarios dans dossier (vide au depart)."""
-    if Path(dossier).exists():
+                      dossier: str = "output/e2e", dossier_frontend: str = "output/frontend",
+                      modification: str = "") -> SortieAgentE2E:
+    """L'Agent E2E ecrit les scenarios dans dossier (vide au depart). « Demander une
+    modification » : les scenarios existants restent, il ajoute ceux des user stories touchees."""
+    if Path(dossier).exists() and not modification:
         shutil.rmtree(dossier)
-    Path(dossier).mkdir(parents=True)
+    Path(dossier).mkdir(parents=True, exist_ok=True)
+    consigne = consigne_e2e(user_stories, demande, dossier_backend, dossier, dossier_frontend)
+    if modification:
+        consigne = (modification + f"""Les scenarios E2E existants sont deja dans {dossier}/ : garde-les. Ecris les
+scenarios des user stories AJOUTEES ou MODIFIEES ci-dessus (nouveaux fichiers, ou adapte un scenario qui verifie
+l'ancien comportement), numerotes a la suite des scenarios existants. Dans le JSON, mets SEULEMENT ces scenarios.
+
+""" + consigne)
     ecrire_fichiers_autodev(dossier)
     resultat = subprocess.run(
         [CLAUDE_BIN, "-p", "--allowedTools", "Read,Write,Edit,Glob,Grep"],
-        input=consigne_e2e(user_stories, demande, dossier_backend, dossier, dossier_frontend),
+        input=consigne,
         capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),
         encoding="utf-8", errors="replace",
     )
@@ -458,11 +469,37 @@ def cause_de_l_echec(echec: EchecE2E) -> str:
     return "application" if any(nom in echec.message for nom in ERREURS_DE_L_APPLICATION) else "scenario"
 
 
-def destinataire(echec: EchecE2E) -> str:
-    """Qui corrige ce scenario : l'Agent E2E (scenario mal ecrit), le Developer (API) ou le Frontend (pages)."""
+# Scenario d'interface qui verifie le CONTENU d'un fichier telecharge : ce fichier est en
+# general fabrique par l'API (ex : PDF dont la police ne connait pas une lettre)
+FICHIER_TELECHARGE = re.compile(r"\.pdf\b|\bPDF\b|\.csv\b|\bCSV\b|\.xlsx\b|suggested_filename|t[ée]l[ée]charg|download",
+                                re.IGNORECASE)
+
+
+def concerne_un_fichier(echec: EchecE2E) -> bool:
+    return bool(FICHIER_TELECHARGE.search(echec.message or ""))
+
+
+def destinataires(echec: EchecE2E, deja_essaye: bool = False) -> list[str]:
+    """Qui corrige ce scenario : l'Agent E2E (scenario mal ecrit), le Developer (API), le Frontend
+    (pages), ou les deux quand la cause peut etre dans l'API : fichier telecharge faux, ou scenario
+    d'interface encore en echec apres une correction du Frontend (deja_essaye)."""
     if cause_de_l_echec(echec) == "scenario":
-        return "Agent E2E"
-    return "Frontend" if echec.type == "interface" else "Developer"
+        return ["Agent E2E"]
+    if echec.type != "interface":
+        return ["Developer"]
+    if concerne_un_fichier(echec) or deja_essaye:
+        return ["Developer", "Frontend"]
+    return ["Frontend"]
+
+
+def destinataire(echec: EchecE2E, deja_essaye: bool = False) -> str:
+    """« Developer », « Frontend », « Developer + Frontend » ou « Agent E2E » (pour l'affichage)."""
+    return " + ".join(destinataires(echec, deja_essaye))
+
+
+def deja_en_echec(essais) -> set[str]:
+    """Scenarios d'interface deja en echec a un essai precedent (donc deja envoyes en correction)."""
+    return {e.id for essai in essais for e in essai.echecs if e.type == "interface"}
 
 
 def message_court(message: str, limite: int = 300) -> str:
@@ -483,6 +520,9 @@ def consignes_de_correction(echecs: list[EchecE2E], type_echec: str) -> list[str
                  "et son API utilisee comme par un vrai utilisateur. Ces scenarios echouent : corrige le code de "
                  "l'application. Les scenarios sont dans le dossier e2e/ : ne les modifie pas. Les tests unitaires "
                  "(tests/) doivent continuer a passer.")
+        if any(e.type == "interface" for e in echecs):
+            intro += (" Certains de ces parcours se font dans le navigateur : verifie ce que l'API leur renvoie "
+                      "(donnees, fichiers telecharges comme un PDF ou un CSV : contenu, police, caracteres).")
     return [intro] + [f"[E2E {e.type}] {e.id} ({e.test}) : {e.message}" for e in echecs]
 
 

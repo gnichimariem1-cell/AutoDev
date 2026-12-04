@@ -93,15 +93,200 @@ def test_les_sections_ouvertes_restent_ouvertes(monkeypatch):
     assert "app_id" in options["head"] and "AutoDev a redémarré" in options["head"]
 
 
-def test_docker_non_joignable_succes_partiel():
-    """Docker non joignable : le run se termine, mais il est affiche SUCCES PARTIEL, pas SUCCES."""
+def test_docker_non_joignable_validation_incomplete():
+    """Docker non joignable : le run se termine, mais il est affiche VALIDATION INCOMPLETE, pas SUCCES."""
     from types import SimpleNamespace as NS
     from src.agent_form import app
     sans_docker = {"succes": True, "rapport_validation_docker": NS(succes=False, docker_disponible=False),
                    "rapport_e2e": NS(docker_disponible=False, succes=False, erreurs=["Docker n'est pas joignable."])}
-    assert app.statut_du_run(sans_docker) == "SUCCES PARTIEL"
+    assert app.statut_du_run(sans_docker) == "VALIDATION INCOMPLETE"
     assert "Validation Docker" in app.message_en_ce_moment(sans_docker)
     desactive = {"succes": True, "rapport_validation_docker": NS(succes=True, docker_disponible=True),
                  "rapport_e2e": NS(docker_disponible=False, succes=False, erreurs=["Tests E2E desactives (E2E_ACTIF=0)."])}
     assert app.statut_du_run(desactive) == "SUCCES"
     assert app.statut_du_run({"succes": True}) == "SUCCES"
+
+
+# ---------- Un run avec des echecs E2E restants n'est pas un SUCCES ----------
+
+def test_echecs_e2e_restants_ne_sont_pas_un_succes():
+    from types import SimpleNamespace
+    from src.agent_form import app
+    echec = SimpleNamespace(id="E27")
+    rapport = SimpleNamespace(echecs=[echec], reussis=29, total=30, docker_disponible=True, erreurs=[])
+    resultat = {"succes": True, "rapport_e2e": rapport}
+    assert app.statut_du_run(resultat) == "ECHECS E2E"
+    assert "E27" in app.message_en_ce_moment(resultat)
+    assert "29/30" in app.message_en_ce_moment(resultat)
+    tout_ok = {"succes": True, "rapport_e2e": SimpleNamespace(echecs=[], docker_disponible=True, erreurs=[])}
+    assert app.statut_du_run(tout_ok) == "SUCCES"
+    assert app.COULEURS_STATUT["ECHECS E2E"][1] == "#B45309"   # orange, pas rouge
+
+
+# ---------- Validation incomplete, blocage machine, filtres exacts ----------
+
+def test_chromium_absent_validation_incomplete():
+    from types import SimpleNamespace
+    from src.agent_form import app
+    sans_navigateur = {"succes": True,
+                       "rapport_validation_docker": SimpleNamespace(succes=True, docker_disponible=True),
+                       "rapport_e2e": SimpleNamespace(docker_disponible=True, succes=True, navigateur=False,
+                                                      echecs=[], erreurs=[])}
+    assert app.statut_du_run(sans_navigateur) == "VALIDATION INCOMPLETE"
+    assert "navigateur" in app.message_en_ce_moment(sans_navigateur)
+
+
+def test_port_occupe_blocage_machine():
+    from types import SimpleNamespace
+    from src.agent_form import app
+    port_occupe = {"succes": False, "etape": "docker",
+                   "rapport_validation_docker": SimpleNamespace(succes=False, docker_disponible=True,
+                                                                erreur_environnement=True)}
+    assert app.statut_du_run(port_occupe) == "BLOCAGE MACHINE"
+    code_ko = {"succes": False, "etape": "docker",
+               "rapport_validation_docker": SimpleNamespace(succes=False, docker_disponible=True,
+                                                            erreur_environnement=False)}
+    assert app.statut_du_run(code_ko) == "ECHEC"
+
+
+def test_filtre_echec_ne_montre_pas_les_echecs_e2e(monkeypatch):
+    from src.agent_form import app
+    runs = [{"id_run": "a", "titre": "Labo IA", "date": "", "statut": "ECHECS E2E", "etape": "e2e", "archive": False},
+            {"id_run": "b", "titre": "Conges", "date": "", "statut": "BLOCAGE MACHINE",
+             "etape": "docker (machine)", "archive": True},
+            {"id_run": "c", "titre": "Blog", "date": "", "statut": "ECHEC", "etape": "qa_backend", "archive": True}]
+    monkeypatch.setattr(app, "historique_runs", lambda *a, **k: runs)
+    assert app.runs_pour_tableau("Échec")[1] == ["c"]
+    assert app.runs_pour_tableau("Échecs E2E")[1] == ["a"]
+    assert app.runs_pour_tableau("Blocage machine")[1] == ["b"]
+
+
+# ---------- Relecture des user stories avant l'Architect ----------
+
+def _graphe_test(tmp_path, monkeypatch):
+    from langgraph.checkpoint.memory import MemorySaver
+    from src.agent_orchestrateur import graphe as module_graphe, noeuds
+    from src.common.schemas import SortiePO, UserStory
+
+    appels = []
+
+    def faux_po(etat):
+        appels.append(etat["besoin"].description)
+        return {"user_stories": SortiePO(user_stories=[UserStory(
+            id="US1", titre="T", description="D", criteres_acceptation=["C"], priorite="haute")])}
+
+    def faux_architect(etat):
+        appels.append("architect")
+        return {"erreur": "arret du test apres l'Architect", "etape": "architect"}
+
+    monkeypatch.setattr(noeuds, "noeud_po", faux_po)
+    monkeypatch.setattr(noeuds, "noeud_architect", faux_architect)
+    return module_graphe.construire_graphe(checkpointer=MemorySaver()), appels
+
+
+def _besoin(relire):
+    from src.common.schemas import BesoinUtilisateur
+    return BesoinUtilisateur(titre_projet="Labo", description="Demande", utilisateurs_cibles="chercheurs",
+                             fonctionnalites_cles=["import"], demande_verifiee=True, relire_user_stories=relire)
+
+
+def test_relecture_arrete_le_run_apres_le_product_owner(tmp_path, monkeypatch):
+    graphe, appels = _graphe_test(tmp_path, monkeypatch)
+    config = {"configurable": {"thread_id": "r1"}}
+    list(graphe.stream({"besoin": _besoin(True), "succes": True}, config, stream_mode="updates"))
+    assert graphe.get_state(config).next == ("approbation",)
+    assert appels == ["Demande"]                    # l'Architect n'a pas demarre
+
+
+def test_sans_relecture_le_run_continue(tmp_path, monkeypatch):
+    graphe, appels = _graphe_test(tmp_path, monkeypatch)
+    config = {"configurable": {"thread_id": "r2"}}
+    list(graphe.stream({"besoin": _besoin(False), "succes": True}, config, stream_mode="updates"))
+    assert appels == ["Demande", "architect"]
+
+
+def test_precisions_renvoient_au_product_owner_puis_approbation(tmp_path, monkeypatch):
+    graphe, appels = _graphe_test(tmp_path, monkeypatch)
+    config = {"configurable": {"thread_id": "r3"}}
+    list(graphe.stream({"besoin": _besoin(True), "succes": True}, config, stream_mode="updates"))
+    besoin = graphe.get_state(config).values["besoin"]
+    graphe.update_state(config, {"renvoyer_po": True, "besoin": besoin.model_copy(
+        update={"description": "Demande + colonne experience"})})
+    list(graphe.stream(None, config, stream_mode="updates"))
+    assert appels == ["Demande", "Demande + colonne experience"]
+    assert graphe.get_state(config).next == ("approbation",)   # arret de nouveau pour relire
+    graphe.update_state(config, {"renvoyer_po": False})
+    list(graphe.stream(None, config, stream_mode="updates"))
+    assert appels[-1] == "architect"
+
+
+def test_statut_a_approuver():
+    from src.agent_form import app
+    resultat = {"succes": True, "_a_approuver": True}
+    assert app.statut_du_run(resultat) == "A APPROUVER"
+    assert "approuve" in app.message_en_ce_moment(resultat)
+
+
+# ---------- Les questions du Product Owner ----------
+
+def test_questions_du_po_lues_depuis_la_reponse():
+    from src.agent_po.product_owner import _valider
+    sortie = _valider({"user_stories": [{"id": "US13", "titre": "Import CSV", "description": "D",
+                                         "criteres_acceptation": ["C"], "priorite": "moyenne"}],
+                       "questions": [{"id": "Q1", "user_stories": ["US13"], "question": "Une ou plusieurs ?",
+                                      "options": ["Une seule", "Plusieurs"], "choix": 0}]})
+    assert sortie.questions[0].question == "Une ou plusieurs ?"
+    assert sortie.questions[0].options == ["Une seule", "Plusieurs"]
+
+
+def test_precisions_seulement_pour_les_choix_changes():
+    from src.agent_form import app
+    from src.common.schemas import QuestionPO
+    q1 = QuestionPO(id="Q1", user_stories=["US13"], question="Une ou plusieurs ?", options=["Une", "Plusieurs"])
+    q2 = QuestionPO(id="Q2", user_stories=["US10"], question="Quelle heure ?", options=["Toronto", "UTC"])
+    assert app.precisions_depuis_reponses([q1, q2], ["Une", "Toronto"]) == ""
+    texte = app.precisions_depuis_reponses([q1, q2], ["Plusieurs", "Toronto"])
+    assert "Une ou plusieurs ? (US13) : Plusieurs" in texte and "Quelle heure" not in texte
+
+
+def test_questions_affichees_pour_un_run_a_approuver(monkeypatch):
+    from types import SimpleNamespace
+    from src.agent_form import app
+    from src.common.schemas import QuestionPO
+    monkeypatch.setattr(app, "run_archive", lambda r: False)
+    q = QuestionPO(id="Q1", user_stories=["US13"], question="Une ou plusieurs ?", options=["Une", "Plusieurs"])
+    resultat = {"succes": True, "_a_approuver": True, "id_run": "r1",
+                "user_stories": SimpleNamespace(user_stories=[1, 2, 3], questions=[q])}
+    sorties = app.questions_pour(resultat)
+    assert sorties[0]["visible"] is False  # replie : le bouton sous la carte Product Owner l'ouvre
+    assert sorties[-1]["visible"] is True and sorties[-1]["value"] == "Répondre aux 1 question(s) du Product Owner ▾"
+    assert sorties[2]["choices"] == ["Une", "Plusieurs"] and sorties[2]["value"] == "Une"
+    assert sorties[3]["visible"] is False
+    assert app.questions_pour({"succes": True})[0]["visible"] is False
+    assert app.questions_pour({"succes": True})[-1]["visible"] is False
+    assert [u["visible"] for u in app.ouvrir_questions()] == [True, False]
+    assert [u["visible"] for u in app.replier_questions()] == [False, True]
+
+
+def test_run_en_cours_coupe_apres_la_carte_product_owner(agents):
+    """Les questions s'affichent entre la carte Product Owner (haut) et les autres (bas)."""
+    from src.agent_form import app
+    from src.agent_orchestrateur.orchestrateur import executer_pipeline
+    from tests.sorties import BESOIN
+    resultat = executer_pipeline(BESOIN)
+    haut, bas = app.vue_run(resultat, partie="haut"), app.vue_run(resultat, partie="bas")
+    assert "Product Owner</span>" in haut and "Architect</span>" not in haut
+    assert "Architect</span>" in bas and "Product Owner</span>" not in bas
+    assert app.vue_run(None, partie="bas") == ""
+
+
+def test_carte_product_owner_annonce_les_questions(monkeypatch):
+    from src.agent_form import app
+    from src.common.schemas import QuestionPO
+    from tests.sorties import USER_STORIES
+    monkeypatch.setattr(app, "run_archive", lambda r: False)
+    q = QuestionPO(id="Q1", user_stories=["US1"], question="Une ou plusieurs ?", options=["Une", "Plusieurs"])
+    stories = USER_STORIES.model_copy(update={"questions": [q, q]})
+    en_attente = {"succes": True, "_a_approuver": True, "id_run": "r1", "user_stories": stories}
+    assert app._resume_etape("Product Owner", en_attente).endswith(" · 2 question(s) pour toi")
+    assert "pour toi" not in app._resume_etape("Product Owner", {"succes": True, "user_stories": stories})

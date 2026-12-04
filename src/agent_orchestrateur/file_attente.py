@@ -29,6 +29,7 @@ from pathlib import Path
 
 from src.common.logging_config import configurer_logging
 from src.common.schemas import BesoinUtilisateur
+from src.agent_orchestrateur.experience import titre_affiche
 
 logger = configurer_logging()
 
@@ -40,6 +41,8 @@ TERMINE = "termine"
 ECHEC = "echec"
 ARRETE_MACHINE = "arrete (machine)"
 REMIS = "remis dans la file"
+A_APPROUVER = "user stories a approuver"
+ARRETE_MAIN = "arrete a ta demande"
 
 
 class ProjetDejaDansLaFile(ValueError):
@@ -143,13 +146,14 @@ class FileAttente:
     # --- Actions de la Vue ---
 
     def ajouter(self, besoin: BesoinUtilisateur) -> ElementFile:
+        titre = titre_affiche(besoin)  # « Labo IA · B · tests après le code » pour une experience
         with self._verrou:
             for e in self.elements:
-                if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE) and meme_projet(e.titre, besoin.titre_projet):
+                if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE, ARRETE_MAIN) and meme_projet(e.titre, titre):
                     raise ProjetDejaDansLaFile(f"« {e.titre} » est deja dans la file (n° {e.numero}, {e.statut}) : "
                                                "il n'est pas ajoute une deuxieme fois.")
             numero = max((e.numero for e in self.elements), default=0) + 1
-            element = ElementFile(numero=numero, titre=besoin.titre_projet, besoin=besoin.model_dump())
+            element = ElementFile(numero=numero, titre=titre, besoin=besoin.model_dump())
             self.elements.append(element)
             self._sauver()
         logger.info("[File] %s ajoute a la file (n° %d)", element.titre, numero)
@@ -163,11 +167,11 @@ class FileAttente:
             self._sauver()
 
     def reprendre(self) -> None:
-        """Apres un arret de la machine : le run arrete est repris la ou il
-        s'est arrete, puis la file continue."""
+        """Apres un arret (machine, ou demande avec « Arreter apres l'etape en
+        cours ») : le run arrete est repris la ou il s'est arrete, puis la file continue."""
         with self._verrou:
             for element in self.elements:
-                if element.statut == ARRETE_MACHINE:
+                if element.statut in (ARRETE_MACHINE, ARRETE_MAIN):
                     element.statut, element.reprise = EN_ATTENTE, bool(element.id_run)
             self.en_pause, self.raison_pause = False, ""
             self._sauver()
@@ -199,6 +203,17 @@ class FileAttente:
         logger.info("[File] %s remis dans la file (n° %d -> n° %d)", ancien.titre, numero, nouveau.numero)
         self._demarrer_travailleur()
         return nouveau
+
+    def retirer(self, numero: int) -> bool:
+        """Retire un projet qui n'a pas encore commence ; renvoie False sinon."""
+        with self._verrou:
+            restants = [e for e in self.elements if not (e.numero == numero and e.statut == EN_ATTENTE)]
+            if len(restants) == len(self.elements):
+                return False
+            self.elements = restants
+            self._sauver()
+        logger.info("[File] projet n° %d retire de la file", numero)
+        return True
 
     def echecs(self) -> list[ElementFile]:
         with self._verrou:
@@ -264,6 +279,16 @@ class FileAttente:
                         self._sauver()
             etat = run.evenements[-1][1] if run.evenements else {}
             element.id_run = etat.get("id_run") or run.id_run or element.id_run
+            if etat.get("_a_approuver"):
+                # La suite ecrirait dans le meme output/ : la file attend l'approbation
+                self._finir(element, A_APPROUVER, "relire et approuver dans « Runs existants »")
+                self.mettre_en_pause(f"{element.titre} : user stories a approuver")
+                return
+            if etat.get("_arrete"):
+                # Arret demande dans « Run en cours » : la file attend que tu reprennes
+                self._finir(element, ARRETE_MAIN, "arrete apres l'etape en cours : « Reprendre la file » le reprend")
+                self.mettre_en_pause(f"{element.titre} : arrete a ta demande")
+                return
             cause = cause_de_l_arret(etat, run.exception)
             message = "" if cause == "succes" else message_d_arret(etat, run.exception)
             if cause == "succes":

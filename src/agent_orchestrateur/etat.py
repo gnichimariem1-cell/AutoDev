@@ -29,6 +29,17 @@ class EtatPipeline(TypedDict, total=False):
     # (etape "po", message dans "erreur") avec ses questions ou ses scenarios
     demande_a_preciser: AnalyseDemande
 
+    # Relecture des user stories : True = des precisions ont ete ajoutees, le Product Owner refait son travail
+    renvoyer_po: bool
+
+    # « Demander une modification » : user stories du run d'origine, et ce qui a change
+    # (liste de {id, titre, statut, avant, apres}, voir modification.py)
+    user_stories_avant: SortiePO
+    architecture_avant: SortieArchitecte
+    plan_tests_avant: SortieTestAgent
+    plan_e2e_avant: SortieAgentE2E
+    changements_us: list[dict]
+
     # Sorties des agents
     user_stories: SortiePO
     architecture: SortieArchitecte

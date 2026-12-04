@@ -42,6 +42,7 @@ ECHEC = "echec"
 ARRETE_MACHINE = "arrete (machine)"
 REMIS = "remis dans la file"
 A_APPROUVER = "user stories a approuver"
+MESSAGE_A_APPROUVER = "à approuver dans « Run en cours », sous la carte Product Owner"
 ARRETE_MAIN = "arrete a ta demande"
 
 
@@ -281,7 +282,7 @@ class FileAttente:
             element.id_run = etat.get("id_run") or run.id_run or element.id_run
             if etat.get("_a_approuver"):
                 # La suite ecrirait dans le meme output/ : la file attend l'approbation
-                self._finir(element, A_APPROUVER, "relire et approuver dans « Runs existants »")
+                self._finir(element, A_APPROUVER, MESSAGE_A_APPROUVER)
                 self.mettre_en_pause(f"{element.titre} : user stories a approuver")
                 return
             if etat.get("_arrete"):
@@ -306,6 +307,23 @@ class FileAttente:
             element.statut, element.message, element.reprise = statut, message, False
             self._sauver()
         logger.info("[File] %s (n° %d) : %s %s", element.titre, element.numero, statut, message)
+
+    def approbations_faites(self, attend_encore) -> list[str]:
+        """Projets « a approuver » dont le run n'attend plus (approuve depuis « Run en cours ») :
+        ils passent en TERMINE, et la raison de la pause le dit. La file reste en pause : le
+        run approuve ecrit dans output/, « Reprendre la file » lancera le suivant ensuite."""
+        faits = []
+        with self._verrou:
+            for element in self.elements:
+                if element.statut == A_APPROUVER and element.id_run and not attend_encore(element.id_run):
+                    element.statut, element.message = TERMINE, "approuvé : le run a continué depuis « Run en cours »"
+                    faits.append(element.titre)
+            if faits and not any(e.statut == A_APPROUVER for e in self.elements) and self.en_pause \
+                    and "a approuver" in (self.raison_pause or ""):
+                self.raison_pause = "approbation faite : clique sur « Reprendre la file » quand le run approuvé est fini"
+            if faits:
+                self._sauver()
+        return faits
 
     # --- Fichier JSON ---
 

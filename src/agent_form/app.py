@@ -26,13 +26,14 @@ from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline_en_direct, reprendre_pipeline_en_direct, point_de_reprise, RepriseImpossible,
     rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES, etapes_atteintes,
     historique_runs, etat_du_run, FICHIER_ID_RUN, etapes_non_effectuees, DOSSIER_ARCHIVES,
-    preparer_approbation, demander_arret, annuler_arret, arret_demande, arret_cible, versions_du_code,
+    preparer_approbation, en_attente_d_approbation, demander_arret, annuler_arret, arret_demande, arret_cible, versions_du_code,
     restaurer_version,
 )
 from src.agent_orchestrateur.instantanes import resume as resume_version, version_du_checkpoint, lire_versions
 from src.agent_orchestrateur import experience
 from src.agent_orchestrateur.experience import titre_affiche
 from src.agent_orchestrateur import modification as modif
+from src.agent_orchestrateur import approbation as appro
 from src.agent_orchestrateur.file_attente import (
     FileAttente, ProjetDejaDansLaFile, meme_projet, chemin_par_defaut, conseil, EN_ATTENTE, EN_COURS, TERMINE, ECHEC, ARRETE_MACHINE, REMIS,
     A_APPROUVER, ARRETE_MAIN,
@@ -839,6 +840,20 @@ HEAD_AUTODEV = """<script>
   }, true);
 })();
 (() => {
+  // Boutons des user stories a approuver (Refuser, Modifier, Annuler, Retirer) : meme principe
+  if (window.__autodevActionsUS) return;
+  window.__autodevActionsUS = true;
+  document.addEventListener('click', (e) => {
+    const ligne = e.target.closest('[data-us-action]');
+    if (!ligne) return;
+    e.preventDefault();
+    const bouton = document.querySelector('#bouton-action-us');
+    if (!bouton) return;
+    window.__autodevActionUS = ligne.dataset.usAction;
+    bouton.click();
+  }, true);
+})();
+(() => {
   // Boutons des lignes de la file d'attente (Retirer, Remettre) : meme principe
   if (window.__autodevActionsFile) return;
   window.__autodevActionsFile = true;
@@ -861,7 +876,7 @@ CSS_AUTODEV = """
          border-radius: 12px !important; padding: 14px !important; gap: 10px !important; }
 .carte .prose, .carte .prose * { color: #374151 !important; }
 .suivi-run { gap: 6px !important; }
-#point-arret, #bouton-point-arret, #action-file, #bouton-action-file { display: none !important; }
+#point-arret, #bouton-point-arret, #action-file, #bouton-action-file, #action-us, #bouton-action-us { display: none !important; }
 .barre-arret { align-items: flex-end !important; }
 /* les cartes du suivi (gr.HTML) sont en retrait de 12 px : les questions s'alignent dessus, decalees de 24 px */
 .sous-po { margin-left: 36px !important; margin-right: 12px !important; box-sizing: border-box !important;
@@ -2375,7 +2390,7 @@ def preparer_ajout_file(titre, description, utilisateurs, fonctionnalites, struc
     yield from _preparer("file", titre, description, utilisateurs, fonctionnalites, structure, scenario_rempli)
 
 
-def lancer_si_pret(besoin_pret, sections_choisies, relire=False):
+def lancer_si_pret(besoin_pret, sections_choisies, relire=True):
     """Seconde moitie de « Lancer » : demarre le run si l'analyse l'a accepte."""
     if not besoin_pret:
         yield tuple(gr.update() for _ in range(6))
@@ -2383,7 +2398,7 @@ def lancer_si_pret(besoin_pret, sections_choisies, relire=False):
     yield from _lancer(BesoinUtilisateur(**dict(besoin_pret, relire_user_stories=bool(relire))), sections_choisies)
 
 
-def ajouter_si_pret(besoin_pret, relire=False):
+def ajouter_si_pret(besoin_pret, relire=True):
     """Seconde moitie de « Ajouter a la file ». Sorties : message, vue de la file."""
     if not besoin_pret:
         return "", vue_file()
@@ -2428,12 +2443,10 @@ def questions_pour(resultat):
     if questions:
         texte = (f"**Le Product Owner te pose {len(questions)} question(s).** Il a fait ces choix seul, "
                  "parce que ta demande ne les précisait pas. L'option cochée est celle qu'il a appliquée : "
-                 "change-la si besoin, puis valide.")
-        bouton = "Valider mes réponses et continuer"
+                 "change-la si besoin. Plus bas, vérifie les user stories, puis valide.")
     else:
-        texte = ("**Aucune question : les user stories suivent ta demande.** Relis-les dans la carte "
-                 "« Product Owner », puis continue.")
-        bouton = "Approuver et continuer"
+        texte = ("**Aucune question du Product Owner.** Vérifie les user stories ci-dessous, puis valide.")
+    bouton = "Valider et continuer"
     ouvrir = (f"Répondre aux {len(questions)} question(s) du Product Owner ▾" if questions
               else "Relire et approuver les user stories ▾")
     return gr.update(visible=False), texte, *choix, gr.update(value=bouton), gr.update(visible=True, value=ouvrir)
@@ -2449,6 +2462,138 @@ def replier_questions():
     return gr.update(visible=False), gr.update(visible=True)
 
 
+def _cle_revue(resultat) -> str:
+    """Les decisions en cours restent tant que le run et ses user stories ne changent pas."""
+    sortie = (resultat or {}).get("user_stories")
+    stories = getattr(sortie, "user_stories", None) or []
+    return f"{(resultat or {}).get('id_run', '')}|" + "|".join(f"{getattr(us, 'id', '')}:{getattr(us, 'titre', '')}"
+                                                              for us in stories)
+
+
+def vue_revue_us(resultat, decisions) -> str:
+    """Les user stories a approuver, une ligne chacune, avec ses boutons (Refuser, Modifier)."""
+    sortie = (resultat or {}).get("user_stories")
+    stories = getattr(sortie, "user_stories", None) or []
+    d = appro.normaliser(decisions)
+
+    def badge(texte, fond, couleur):
+        return (f'<span style="font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;'
+                f'background:{fond};color:{couleur};white-space:nowrap">{texte}</span>')
+
+    def bouton(action, texte, couleur="#374151"):
+        return (f'<button type="button" data-us-action="{action}" style="min-height:30px;padding:0 10px;'
+                f'border-radius:8px;border:1px solid #D1D5DB;background:#FFFFFF;color:{couleur};font:inherit;'
+                f'font-size:13px;cursor:pointer">{texte}</button>')
+
+    lignes = []
+    for us in stories:
+        refusee, modifiee = us.id in d["refusees"], us.id in d["modifiees"]
+        description = d["modifiees"][us.id].get("description") if modifiee else us.description
+        if refusee:
+            etat, boutons = badge("Refusée", "#FEF2F2", "#B91C1C"), bouton(f"annuler:{us.id}", "Annuler le refus")
+        elif modifiee:
+            etat = badge("Modifiée", "#EFF6FF", "#1D4ED8")
+            boutons = bouton(f"modifier:{us.id}", "✎ Modifier") + bouton(f"annuler:{us.id}", "Annuler")
+        else:
+            etat = badge("Confirmée", "#ECFDF5", "#047857")
+            boutons = bouton(f"refuser:{us.id}", "✕ Refuser", "#B91C1C") + bouton(f"modifier:{us.id}", "✎ Modifier")
+        barre = "text-decoration:line-through;color:#9CA3AF" if refusee else ""
+        lignes.append(
+            f'<div style="border:1px solid #E5E7EB;border-radius:10px;padding:8px 12px;margin-bottom:6px;background:#FFFFFF">'
+            f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b>{_e(us.id)}</b>'
+            f'<span style="{barre}">{_e(us.titre)}</span>{etat}<span style="flex:1"></span>{boutons}</div>'
+            f'<div style="font-size:13px;color:#6B7280;margin-top:4px;{barre}">{_e(description)}</div></div>')
+    for i, (identifiant, ajout) in enumerate(zip(appro.ids_des_ajouts(sortie, d), d["ajoutees"])):
+        criteres = ("critères : le Product Owner les écrit" if ajout.get("po")
+                    else f"{len(ajout.get('criteres') or [])} critère(s)")
+        lignes.append(
+            f'<div style="border:1px dashed #93C5FD;border-radius:10px;padding:8px 12px;margin-bottom:6px;background:#FFFFFF">'
+            f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b>{_e(identifiant)}</b>'
+            f'<span>{_e(ajout["titre"])}</span>{badge("Ajoutée", "#EFF6FF", "#1D4ED8")}'
+            f'<span style="font-size:12px;color:#6B7280">{criteres}</span><span style="flex:1"></span>'
+            f'{bouton(f"retirer:{i}", "Retirer")}</div>'
+            f'<div style="font-size:13px;color:#6B7280;margin-top:4px">{_e(ajout.get("description") or "")}</div></div>')
+    return "".join(lignes)
+
+
+def _resume_revue(resultat, decisions) -> str:
+    sortie = (resultat or {}).get("user_stories")
+    if not getattr(sortie, "user_stories", None):
+        return ""
+    d = appro.normaliser(decisions)
+    ensuite = ("Ensuite : le Product Owner écrit les critères des user stories ajoutées, puis le run s'arrête "
+               "de nouveau pour une dernière relecture." if appro.renvoyer_au_po(d)
+               else "Ensuite : tes changements sont appliqués tels quels et le run repart à l'Architect."
+               if appro.a_des_changements(d) else "Ensuite : le run repart à l'Architect.")
+    return f"**{appro.resume(sortie, d)}** · {ensuite}"
+
+
+def revue_pour(resultat, decisions):
+    """« Run en cours » : la liste des user stories a approuver. Sorties : decisions,
+    liste, resume, editeur (ferme)."""
+    if not _en_attente(resultat):
+        return None, "", "", gr.update(visible=False)
+    cle = _cle_revue(resultat)
+    if not isinstance(decisions, dict) or decisions.get("cle") != cle:
+        decisions = {"cle": cle, **appro.decisions_vides()}
+    return decisions, vue_revue_us(resultat, decisions), _resume_revue(resultat, decisions), gr.update()
+
+
+def _story(resultat, identifiant):
+    sortie = (resultat or {}).get("user_stories")
+    return next((us for us in getattr(sortie, "user_stories", None) or [] if us.id == identifiant), None)
+
+
+def action_us(valeur, resultat, decisions):
+    """Clic sur un bouton d'une user story. Sorties : decisions, liste, resume, editeur,
+    titre de l'editeur, description, criteres, user story en edition."""
+    d = {"cle": (decisions or {}).get("cle", _cle_revue(resultat)), **appro.normaliser(decisions)}
+    action, _, cible = (valeur or "").partition(":")
+    rien = (gr.update(), gr.update(), gr.update(), gr.update(), "")
+    if action == "modifier":
+        us = _story(resultat, cible)
+        if us is None:
+            return d, vue_revue_us(resultat, d), _resume_revue(resultat, d), *rien
+        modif_en_cours = d["modifiees"].get(cible, {})
+        return (d, vue_revue_us(resultat, d), _resume_revue(resultat, d), gr.update(visible=True),
+                f"**Modifier {us.id}** · {us.titre}", modif_en_cours.get("description") or us.description,
+                "\n".join(modif_en_cours.get("criteres") or us.criteres_acceptation), cible)
+    if action == "refuser" and cible not in d["refusees"]:
+        d["refusees"].append(cible)
+    elif action == "annuler":
+        d["refusees"] = [i for i in d["refusees"] if i != cible]
+        d["modifiees"].pop(cible, None)
+    elif action == "retirer" and cible.isdigit() and int(cible) < len(d["ajoutees"]):
+        d["ajoutees"].pop(int(cible))
+    return (d, vue_revue_us(resultat, d), _resume_revue(resultat, d), gr.update(visible=False),
+            gr.update(), gr.update(), gr.update(), "")
+
+
+def enregistrer_modification_us(identifiant, description, criteres, resultat, decisions):
+    """« Enregistrer » dans l'editeur. Sorties : decisions, liste, resume, editeur, message."""
+    d = {"cle": (decisions or {}).get("cle", _cle_revue(resultat)), **appro.normaliser(decisions)}
+    if not identifiant or not (description or "").strip():
+        return d, gr.update(), gr.update(), gr.update(), "⚠️ Écris une description."
+    d["modifiees"][identifiant] = {"description": description.strip(), "criteres": appro.criteres_depuis_texte(criteres)}
+    d["refusees"] = [i for i in d["refusees"] if i != identifiant]
+    return d, vue_revue_us(resultat, d), _resume_revue(resultat, d), gr.update(visible=False), ""
+
+
+def ajouter_us(titre, description, criteres, laisser_po, resultat, decisions):
+    """« Ajouter » une user story. Sorties : decisions, liste, resume, message, titre,
+    description, criteres (vides apres l'ajout)."""
+    d = {"cle": (decisions or {}).get("cle", _cle_revue(resultat)), **appro.normaliser(decisions)}
+    titre, liste = (titre or "").strip(), appro.criteres_depuis_texte(criteres)
+    if not titre:
+        return d, gr.update(), gr.update(), "⚠️ Écris un titre.", gr.update(), gr.update(), gr.update()
+    if not liste and not laisser_po:
+        return (d, gr.update(), gr.update(), "⚠️ Écris au moins un critère, ou laisse le Product Owner les écrire.",
+                gr.update(), gr.update(), gr.update())
+    d["ajoutees"].append({"titre": titre, "description": (description or "").strip(), "criteres": liste,
+                          "po": bool(laisser_po and not liste)})
+    return d, vue_revue_us(resultat, d), _resume_revue(resultat, d), "✔ User story ajoutée à la liste.", "", "", ""
+
+
 def precisions_depuis_reponses(questions, reponses) -> str:
     """Les reponses qui changent le choix du Product Owner, en une consigne pour lui."""
     lignes = []
@@ -2462,19 +2607,31 @@ def precisions_depuis_reponses(questions, reponses) -> str:
             + "\n".join(lignes))
 
 
-def valider_reponses(resultat, sections_choisies, *reponses):
-    """« Valider mes réponses et continuer » : si une réponse change un choix, le Product
-    Owner refait les user stories avec ces décisions (puis le run s'arrête de nouveau pour
-    relire) ; sinon le run reprend à l'Architect."""
+def valider_reponses(resultat, sections_choisies, decisions, *reponses):
+    """« Valider et continuer » : les user stories refusees, modifiees ou ajoutees sont
+    appliquees telles quelles et le run reprend a l'Architect. Si une reponse change un
+    choix du Product Owner, ou si une user story ajoutee attend ses criteres, le Product
+    Owner refait les user stories (puis le run s'arrete de nouveau pour relire)."""
     id_run = (resultat or {}).get("id_run", "")
-    questions = (getattr((resultat or {}).get("user_stories"), "questions", None) or [])[:MAX_QUESTIONS]
-    precisions = precisions_depuis_reponses(questions, reponses)
+    sortie = (resultat or {}).get("user_stories")
+    questions = (getattr(sortie, "questions", None) or [])[:MAX_QUESTIONS]
+    precisions_q = precisions_depuis_reponses(questions, reponses)
+    d = appro.normaliser(decisions)
+    if not getattr(sortie, "user_stories", None):
+        d = appro.decisions_vides()
+    nouvelles = appro.appliquer(sortie, d) if appro.a_des_changements(d) else None
+    if nouvelles is not None and not nouvelles.user_stories:
+        yield ("⚠️ Garde au moins une user story (ou ajoutes-en une).", gr.update(), gr.update(),
+               *_boutons(True), id_run)
+        return
+    renvoyer = appro.renvoyer_au_po(d, precisions_q)
+    precisions = "\n".join(x for x in (precisions_q, appro.precisions(sortie, d) if nouvelles else "") if x)
     try:
-        preparer_approbation(id_run, precisions)
+        preparer_approbation(id_run, precisions, user_stories=nouvelles, renvoyer_po=renvoyer)
     except RepriseImpossible as e:
         yield f"⚠️ Approbation impossible : {e}", gr.update(), gr.update(), *_boutons(True), id_run
         return
-    _DEPART_DU_RUN[id_run] = "po" if precisions else "architect"
+    _DEPART_DU_RUN[id_run] = "po" if renvoyer else "architect"
     yield from reprendre_pipeline(id_run, sections_choisies)
 
 
@@ -2524,8 +2681,29 @@ def vider_la_file():
 
 
 def rafraichir_file():
-    """Toutes les 5 s : la barre « File d'attente » (titre, contenu, boutons)."""
+    """Toutes les 5 s : la barre « File d'attente » (titre, contenu, boutons). Un projet
+    « a approuver » deja approuve depuis « Run en cours » n'y reste pas affiche comme tel."""
+    FILE.approbations_faites(en_attente_d_approbation)
     return controles_file()
+
+
+def suivre_approbation(resultat):
+    """Toutes les 5 s : quand aucun run ne tourne et que « Run en cours » montre encore un
+    run « EN COURS » (fini depuis) ou rien, il affiche le run qui attend l'approbation
+    (lance par la file, par exemple). Pas besoin de passer par « Runs existants »."""
+    if run_en_cours() or (resultat and not resultat.get("_en_cours")):
+        return gr.update()
+    candidats = [resultat.get("id_run")] if resultat and resultat.get("id_run") else []
+    candidats += [e.id_run for e in reversed(FILE.copie()) if e.statut == A_APPROUVER and e.id_run]
+    for id_run in candidats:
+        etat = etat_du_run(id_run)
+        if _en_attente(etat):
+            return dict(etat, id_run=id_run)
+    if resultat and resultat.get("id_run"):
+        etat = etat_du_run(resultat["id_run"])
+        if etat:
+            return dict(etat, id_run=resultat["id_run"])
+    return gr.update()
 
 
 def action_file(valeur):
@@ -2908,10 +3086,6 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
             utilisateurs = gr.Textbox(label="Utilisateurs cibles", placeholder="Ex: Etudiants, particuliers...")
             fonctionnalites = gr.Textbox(label="Fonctionnalites cles (separees par virgules)", placeholder="login, creer tache, marquer terminee")
             structure = gr.Textbox(label="Organisation de l'interface", lines=2, placeholder="Ex: pages/sections souhaitees, organisation generale (optionnel)")
-            relire_stories = gr.Checkbox(
-                value=True, label="Relire les user stories avant de continuer",
-                info="Cochée : le run s'arrête après le Product Owner et attend ton approbation avant "
-                     "l'Architect (aucun code n'est écrit avant). Décochée : le run va jusqu'au bout.")
             with gr.Row():
                 bouton_lancer = gr.Button("Lancer le pipeline", variant="primary")
                 bouton_ajouter_file = gr.Button("Ajouter a la file d'attente")
@@ -2960,6 +3134,34 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                 with gr.Column(visible=False, elem_classes=["carte", "sous-po", "questions-po"]) as bloc_questions:
                     texte_questions = gr.Markdown()
                     choix_questions = [gr.Radio(choices=[], visible=False) for _ in range(MAX_QUESTIONS)]
+                    # Revue des user stories : confirmees par defaut ; refuser, modifier, ajouter
+                    gr.Markdown("**User stories** · toutes sont confirmées par défaut. Refuse, modifie ou "
+                                "ajoute seulement ce qui doit changer.")
+                    liste_revue = gr.HTML()
+                    action_us_cachee = gr.Textbox(elem_id="action-us", show_label=False, container=False)
+                    bouton_action_us = gr.Button("action us", elem_id="bouton-action-us")
+                    with gr.Column(visible=False, elem_classes="carte") as editeur_us:
+                        titre_edition = gr.Markdown()
+                        edition_description = gr.Textbox(label="Description", lines=2)
+                        edition_criteres = gr.Textbox(label="Critères d'acceptation (un par ligne)", lines=4)
+                        message_edition = gr.Markdown()
+                        with gr.Row():
+                            bouton_enregistrer_us = gr.Button("Enregistrer la modification", scale=2)
+                            bouton_annuler_us = gr.Button("Annuler", scale=1)
+                    with gr.Accordion("➕ Ajouter une user story", open=False):
+                        ajout_titre = gr.Textbox(label="Titre", placeholder="Archiver une expérience terminée")
+                        ajout_description = gr.Textbox(
+                            label="En tant que… je veux… afin de…", lines=2,
+                            placeholder="En tant que chef de projet, je veux archiver une expérience terminée "
+                                        "afin de désencombrer les listes")
+                        ajout_criteres = gr.Textbox(label="Critères d'acceptation (un par ligne)", lines=3)
+                        ajout_po = gr.Checkbox(value=True, label="Laisser le Product Owner écrire les critères "
+                                                                "(le run s'arrête ensuite pour une dernière relecture)")
+                        bouton_ajout_us = gr.Button("Ajouter")
+                        message_ajout = gr.Markdown()
+                    resume_revue = gr.Markdown()
+                    decisions_us = gr.State(None)
+                    us_en_edition = gr.State("")
                     with gr.Row():
                         bouton_valider_reponses = gr.Button("Valider mes réponses et continuer", variant="primary",
                                                             scale=3)
@@ -3098,7 +3300,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     bouton_lancer.click(
         fn=preparer_lancement, inputs=[*champs_formulaire, scenario_rempli], outputs=sorties_analyse,
     ).then(
-        fn=lancer_si_pret, inputs=[besoin_pret, sections_choisies, relire_stories], outputs=sorties_run,
+        fn=lancer_si_pret, inputs=[besoin_pret, sections_choisies], outputs=sorties_run,
         concurrency_limit=None,
     )
     for numero, bouton in enumerate(boutons_scenario):
@@ -3158,6 +3360,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                                    outputs=sorties_run, concurrency_limit=None)
     sorties_file = [accordeon_file, bloc_file, bouton_pause_file, bouton_vider_file]
     minuteur.tick(fn=rafraichir_file, outputs=sorties_file)
+    minuteur.tick(fn=suivre_approbation, inputs=resultat_state, outputs=resultat_state)
 
     sorties_experience = [vue_de_l_experience, *defauts_experience]
     onglet_experience.select(fn=rafraichir_experience, inputs=liste_depart,
@@ -3170,7 +3373,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     # File d'attente
     bouton_ajouter_file.click(
         fn=preparer_ajout_file, inputs=[*champs_formulaire, scenario_rempli], outputs=sorties_analyse,
-    ).then(fn=ajouter_si_pret, inputs=[besoin_pret, relire_stories], outputs=[message_file, bloc_file]
+    ).then(fn=ajouter_si_pret, inputs=[besoin_pret], outputs=[message_file, bloc_file]
     ).then(fn=controles_file, outputs=sorties_file)
     bouton_pause_file.click(fn=basculer_pause_file, outputs=sorties_file)
     bouton_vider_file.click(fn=lambda: gr.update(visible=True), outputs=ligne_confirmer_vider)
@@ -3220,7 +3423,25 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                                    bouton_repondre])
     bouton_repondre.click(fn=ouvrir_questions, outputs=[bloc_questions, bouton_repondre])
     bouton_replier.click(fn=replier_questions, outputs=[bloc_questions, bouton_repondre])
-    bouton_valider_reponses.click(fn=valider_reponses, inputs=[resultat_state, sections_choisies, *choix_questions],
+    resultat_state.change(fn=revue_pour, inputs=[resultat_state, decisions_us],
+                          outputs=[decisions_us, liste_revue, resume_revue, editeur_us])
+    bouton_action_us.click(fn=lambda v: v, inputs=action_us_cachee, outputs=action_us_cachee,
+                           js="(valeur) => window.__autodevActionUS || ''"
+                           ).then(fn=action_us, inputs=[action_us_cachee, resultat_state, decisions_us],
+                                  outputs=[decisions_us, liste_revue, resume_revue, editeur_us, titre_edition,
+                                           edition_description, edition_criteres, us_en_edition])
+    bouton_enregistrer_us.click(fn=enregistrer_modification_us,
+                                inputs=[us_en_edition, edition_description, edition_criteres, resultat_state,
+                                        decisions_us],
+                                outputs=[decisions_us, liste_revue, resume_revue, editeur_us, message_edition])
+    bouton_annuler_us.click(fn=lambda: (gr.update(visible=False), ""), outputs=[editeur_us, message_edition])
+    bouton_ajout_us.click(fn=ajouter_us,
+                          inputs=[ajout_titre, ajout_description, ajout_criteres, ajout_po, resultat_state,
+                                  decisions_us],
+                          outputs=[decisions_us, liste_revue, resume_revue, message_ajout, ajout_titre,
+                                   ajout_description, ajout_criteres])
+    bouton_valider_reponses.click(fn=valider_reponses,
+                                  inputs=[resultat_state, sections_choisies, decisions_us, *choix_questions],
                                   outputs=sorties_run, concurrency_limit=None)
 
 

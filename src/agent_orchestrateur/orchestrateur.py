@@ -423,20 +423,29 @@ def en_attente_d_approbation(id_run: str) -> bool:
     return GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next == ("approbation",)
 
 
-def preparer_approbation(id_run: str, precisions: str = "") -> None:
+def preparer_approbation(id_run: str, precisions: str = "", user_stories=None, renvoyer_po=None) -> None:
     """Avant de reprendre un run en attente : sans precisions, il continue a l'Architect ;
-    avec des precisions, elles sont ajoutees a la demande et le Product Owner refait
-    les user stories (puis le run s'arrete de nouveau pour la relecture)."""
+    avec des precisions, elles sont ajoutees a la demande et, si renvoyer_po (par defaut :
+    des qu'il y a des precisions), le Product Owner refait les user stories (puis le run
+    s'arrete de nouveau pour la relecture). user_stories : les user stories apres les
+    decisions de l'utilisateur (refusees, modifiees, ajoutees), gardees telles quelles."""
     if not en_attente_d_approbation(id_run):
         raise RepriseImpossible(f"Le run '{id_run}' n'attend pas d'approbation.")
     config = {"configurable": {"thread_id": id_run}}
     precisions = (precisions or "").strip()
-    mise_a_jour = {"renvoyer_po": bool(precisions)}
+    renvoyer = bool(precisions) if renvoyer_po is None else bool(renvoyer_po)
+    mise_a_jour = {"renvoyer_po": renvoyer}
+    valeurs = GRAPHE.get_state(config).values
     if precisions:
-        besoin = GRAPHE.get_state(config).values["besoin"]
+        besoin = valeurs["besoin"]
         mise_a_jour["besoin"] = besoin.model_copy(update={
             "description": besoin.description.rstrip()
             + "\n\nPrecisions apres relecture des user stories : " + precisions})
+    if user_stories is not None and not renvoyer:
+        mise_a_jour["user_stories"] = user_stories
+        if valeurs.get("user_stories_avant") is not None:
+            from src.agent_orchestrateur import modification as modif
+            mise_a_jour["changements_us"] = modif.comparer_user_stories(valeurs["user_stories_avant"], user_stories)
     GRAPHE.update_state(config, mise_a_jour)
 
 

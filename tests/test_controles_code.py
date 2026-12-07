@@ -18,7 +18,8 @@ def test_modules_prevus_par_l_architect():
 def test_outils_absents_non_verifie(tmp_path):
     with patch("src.agent_qa.controles_code.shutil.which", return_value=None):
         controles, bloquants, _ = cc.controler_code(str(tmp_path))
-    assert [c.resultat for c in controles] == ["non verifie"] * 3 and bloquants == []
+    # outils absents : « non verifie » ; la taille des fichiers se compte sans outil
+    assert [c.resultat for c in controles] == ["non verifie"] * 3 + ["ok"] and bloquants == []
 
 
 def test_ruff_bandit_architecture_et_user_stories(tmp_path):

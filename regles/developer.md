@@ -29,3 +29,30 @@
   - **Pendant une correction des Tests E2E, n'ajoute aucune nouvelle dependance externe (commande comme claude, service, paquet systeme).**
   Pourquoi : la Dockerization et la Validation Docker ne sont pas rejouées ; la dépendance manquerait dans l'image.
   Origine : GenieLab Hub, plan B claude -p ajouté pendant la correction d'E16, absent de l'image.
+
+## Standards GENIELab : réutilisation et qualité du code
+
+- **Avant d'ecrire une fonction, reutilise ce qui existe : le code du projet, la bibliotheque standard de Python, les dependances deja installees. N'ajoute une dependance que si rien d'existant ne convient.**
+  Pourquoi : un code en double se corrige deux fois ; chaque dépendance ajoutée est un risque de plus.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : une dépendance ajoutée passe par pip-audit (Sécurité) ; le reste attend la revue prévue.
+
+- **Une seule responsabilite par fichier, classe et fonction. Fonctions courtes, retours anticipes plutot que des if imbriques, noms complets avec l'unite si besoin (duree_minutes).**
+  Pourquoi : un code qui fait une seule chose se lit, se teste et se corrige plus vite.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **Pas de valeur magique : les nombres et textes qui ont un sens vont dans des constantes en MAJUSCULES (LONGUEUR_MAX_NOM = 50).**
+  Pourquoi : le sens de la valeur est écrit, et elle se change à un seul endroit.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **500 lignes au plus par fichier, lignes vides et commentaires compris. Au-dela, decoupe par responsabilite, sans fichier vide ni fonction artificielle.**
+  Pourquoi : un fichier trop long mélange plusieurs responsabilités.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : le QA Backend compte les lignes ; au-delà de 500, le fichier revient au Developer.
+
+- **Ne reformate pas et ne modifie pas du code sans rapport avec la tache, surtout pendant une correction.**
+  Pourquoi : une correction doit rester petite et facile à relire.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).

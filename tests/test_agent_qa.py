@@ -207,8 +207,8 @@ def test_qa_front_tableau_des_controles(_, tmp_path):
     rapport = lancer_tests_frontend(dossier)
     noms = [c.nom for c in rapport.controles]
     assert noms == ["Pages présentes et non vides", "Syntaxe JavaScript", "Liens locaux", "Labels des champs",
-                    "Aucun secret dans le JavaScript"]
-    assert [c.resultat for c in rapport.controles] == ["ok", "non verifie", "ok", "ok", "ok"]
+                    "Aucun secret dans le JavaScript", "Taille des fichiers"]
+    assert [c.resultat for c in rapport.controles] == ["ok", "non verifie", "ok", "ok", "ok", "ok"]
     assert "1 lien(s)" in rapport.controles[2].detail and "1 champ(s)" in rapport.controles[3].detail
 
 

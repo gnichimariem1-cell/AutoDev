@@ -4,6 +4,7 @@ import subprocess
 import json
 import shutil
 from pathlib import Path
+from src.agent_qa.taille_fichiers import controler_taille_frontend
 from src.common.schemas import ControleQA, RapportQA, RapportQAFrontend
 from src.common.commandes_externes import problemes_securite_claude
 
@@ -36,28 +37,6 @@ def _installer_dependances(dossier_code: str, env: dict) -> None:
                 f"stdout : {resultat_install.stdout[-2000:]}\n"
                 f"stderr : {resultat_install.stderr[-2000:]}"
             )
-
-
-def verifier_demarrage(dossier_code: str) -> RapportQA:
-    """Experience « sans Test Agent » : aucun test de l'API. Seul controle : l'application
-    se charge (`from app.main import app`, voir le contrat technique), et le controle de
-    securite des appels a claude."""
-    env = _env_sans_ros()
-    _installer_dependances(dossier_code, env)
-    env["PYTHONPATH"] = os.pathsep.join(
-        p for p in [os.path.abspath(dossier_code), env.get("PYTHONPATH")] if p
-    )
-    # Comme dans les tests : pas de PostgreSQL ici, une base SQLite en memoire suffit au chargement
-    env.setdefault("DATABASE_URL", "sqlite://")
-    resultat = subprocess.run(
-        ["python", "-c", "from app.main import app"],
-        capture_output=True, text=True, env=env, cwd=dossier_code,
-    )
-    erreurs = []
-    if resultat.returncode != 0:
-        erreurs.append("L'API ne se charge pas (from app.main import app) :\n" + resultat.stderr[-2000:])
-    erreurs += problemes_securite_claude(dossier_code)
-    return RapportQA(tests_passes=0, tests_echoues=0, couverture_pct=0.0, succes=not erreurs, erreurs=erreurs)
 
 
 def lancer_tests(dossier_code: str) -> RapportQA:
@@ -299,7 +278,8 @@ def lancer_tests_frontend(dossier_code: str, dossier_backend: str | None = None)
     ligne dans le tableau « Controles ».
     Erreurs (renvoyees au Frontend Agent pour correction) : index.html manquant, page
     vide, syntaxe JavaScript (node --check), liens locaux casses (scripts, styles,
-    images, pages), champs de formulaire sans label, secret ecrit dans le JavaScript.
+    images, pages), champs de formulaire sans label, secret ecrit dans le JavaScript, fichier de
+    plus de 500 lignes (standards GENIELab).
     Avertissements (signales, ne bloquent pas) : Node absent, appels d'API sans route
     correspondante dans le backend."""
     dossier = Path(dossier_code)
@@ -351,10 +331,12 @@ def lancer_tests_frontend(dossier_code: str, dossier_backend: str | None = None)
         _controle("Aucun secret dans le JavaScript", e_secrets,
                   f"aucune clé ni mot de passe écrit dans les {len(fichiers_js)} fichier(s) .js"),
     ]
+    controle_taille, e_taille = controler_taille_frontend(dossier_code)
+    controles.append(controle_taille)
     if dossier_backend and Path(dossier_backend).is_dir():
         controles.append(ControleQA(nom="Routes de l'API appelées", resultat="avertissement" if routes else "ok",
                                     detail=" · ".join(routes[:3]) if routes else "chaque appel correspond à une route du backend"))
-    erreurs = e_pages + e_liens + e_labels + e_js + e_secrets
+    erreurs = e_pages + e_liens + e_labels + e_js + e_secrets + e_taille
 
     return RapportQAFrontend(
         fichiers_verifies=fichiers_verifies,

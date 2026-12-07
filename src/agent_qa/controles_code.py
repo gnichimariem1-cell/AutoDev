@@ -6,6 +6,8 @@
 - Securite (bandit) : probleme grave -> bloquant ; moyen -> signale.
 - Modules prevus par l'Architect : un fichier .py annonce mais absent -> bloquant.
 - Chaque user story a au moins un cas de test -> seulement signale (c'est au Test Agent).
+- Taille des fichiers (standards GENIELab) : plus de 500 lignes -> bloquant ; un fichier de tests
+  trop long est seulement signale (voir taille_fichiers.py).
 Un outil absent (ruff, bandit) donne « non verifie » : jamais un faux succes.
 Les tests (dossier tests/) appartiennent au Test Agent : ils ne sont pas analyses.
 """
@@ -15,6 +17,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from src.agent_qa.taille_fichiers import controler_taille_backend
 from src.common.schemas import ControleQA
 
 CODES_BLOQUANTS = ("E9", "F63", "F7", "F82")  # syntaxe, comparaisons invalides, nom non defini
@@ -170,4 +173,9 @@ def controler_code(dossier_backend: str, architecture=None, user_stories=None, p
             detail=(", ".join(sans_test) + " : aucun cas dans le plan de test") if sans_test
             else f"{len(user_stories.user_stories)} user stories, chacune avec au moins un cas"))
         avertissements += [f"{i} n'a aucun cas dans le plan de test" for i in sans_test]
+
+    taille, longs, tests_longs = controler_taille_backend(dossier_backend)
+    controles += taille
+    bloquants += longs
+    avertissements += tests_longs
     return controles, bloquants, avertissements

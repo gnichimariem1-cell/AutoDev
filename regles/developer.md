@@ -62,12 +62,12 @@
 - **Un domaine n'importe d'un autre domaine que son service.py ou son schemas.py, jamais son models.py ni un autre fichier interne.**
   Pourquoi : le domaine appelé peut changer son intérieur sans casser les autres, tant que son contrat reste le même.
   Origine : standards de programmation GENIELab, partie 2.
-  Contrôle : à venir, le QA Backend lira les import.
+  Contrôle : le QA Backend lit les import ; une frontière franchie revient au Developer.
 
 - **Aucun import circulaire (A importe B qui importe A).**
   Pourquoi : l'application peut refuser de démarrer, et le code devient impossible à découper.
   Origine : standards de programmation GENIELab, partie 2.
-  Contrôle : à venir, le QA Backend détectera les imports circulaires.
+  Contrôle : le QA Backend lit les import ; un import circulaire revient au Developer.
 
 - **Un type (schema, modele) est defini a un seul endroit ; ailleurs on l'importe, on ne le recopie pas.**
   Pourquoi : deux copies d'un même type finissent toujours par diverger.

@@ -26,4 +26,4 @@
 - **Aucune dependance circulaire entre domaines : si deux domaines ont besoin l'un de l'autre, la partie commune va dans son propre domaine ou dans app/core/.**
   Pourquoi : A qui dépend de B qui dépend de A : on ne peut plus changer l'un sans casser l'autre.
   Origine : standards de programmation GENIELab, partie 2.
-  Contrôle : à venir, le QA Backend détectera les imports circulaires.
+  Contrôle : le QA Backend lit les import ; un import circulaire revient au Developer.

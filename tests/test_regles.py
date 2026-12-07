@@ -108,3 +108,13 @@ def test_exemple_de_l_architect_par_domaine(mock_run):
     generer_architecture(USER_STORIES)
     consigne = _consigne(mock_run)
     assert "app/reservations/service.py - contrat" in consigne and "app/models.py - modeles" not in consigne
+
+
+def test_standards_genielab_partie_3_dans_les_regles():
+    """Standards GENIELab, partie 3 : routes, services, configuration et tests par domaine."""
+    assert "Une route (routes.py) ne fait que le transport" in regles_de("developer")
+    assert "Depends(get_db)" in regles_de("developer")
+    assert "app/core/ : config.py" in regles_de("architect")
+    assert "Range les tests par domaine" in regles_de("test_agent")
+    for agent in ("developer", "architect", "test_agent"):
+        assert "standards de programmation GENIELab, partie 3" in regles_de(agent), agent

@@ -10,6 +10,8 @@
   trop long est seulement signale (voir taille_fichiers.py).
 - Imports circulaires et frontieres entre domaines (standards GENIELab) -> bloquant
   (voir imports_domaines.py).
+- Routes (standards GENIELab) : requete a la base ou connexion creee dans une route -> bloquant ;
+  configuration lue hors de app/core/ -> signale (voir routes_backend.py).
 Un outil absent (ruff, bandit) donne « non verifie » : jamais un faux succes.
 Les tests (dossier tests/) appartiennent au Test Agent : ils ne sont pas analyses.
 """
@@ -20,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 from src.agent_qa.imports_domaines import controler_imports
+from src.agent_qa.routes_backend import controler_routes
 from src.agent_qa.taille_fichiers import controler_taille_backend
 from src.common.schemas import ControleQA
 
@@ -185,4 +188,9 @@ def controler_code(dossier_backend: str, architecture=None, user_stories=None, p
     architecture_imports, erreurs_imports = controler_imports(dossier_backend)
     controles += architecture_imports
     bloquants += erreurs_imports
+
+    routes, erreurs_routes, configuration = controler_routes(dossier_backend)
+    controles += routes
+    bloquants += erreurs_routes
+    avertissements += configuration
     return controles, bloquants, avertissements

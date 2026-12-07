@@ -27,3 +27,10 @@
   Pourquoi : A qui dépend de B qui dépend de A : on ne peut plus changer l'un sans casser l'autre.
   Origine : standards de programmation GENIELab, partie 2.
   Contrôle : le QA Backend lit les import ; un import circulaire revient au Developer.
+
+## Standards GENIELab : backend
+
+- **Annonce les fichiers partages dans app/core/ : config.py (configuration), db.py (connexion et get_db) et, si besoin, erreurs.py (gestion des erreurs).**
+  Pourquoi : le Developer sait où mettre ce qui sert à tous les domaines.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend vérifie que chaque fichier annoncé existe.

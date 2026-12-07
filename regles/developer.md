@@ -78,3 +78,25 @@
   Pourquoi : un contrat modifié d'un seul côté casse les autres domaines.
   Origine : standards de programmation GENIELab, partie 2.
   Contrôle : les tests pytest le montrent s'ils échouent ; le reste attend la revue prévue.
+
+## Standards GENIELab : backend
+
+- **Une route (routes.py) ne fait que le transport : elle recoit la requete, appelle le service et renvoie la reponse. Les regles metier et les acces a la base vont dans service.py.**
+  Pourquoi : une règle métier dans une route ne peut pas être réutilisée ni testée seule.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend lit les fichiers de routes ; une requête à la base écrite dans une route revient au Developer.
+
+- **Schemas d'entree et de sortie separes quand ils different (ex : ReservationCreation et ReservationLecture), dans le schemas.py du domaine.**
+  Pourquoi : on n'expose pas par erreur un champ interne (mot de passe, identifiant technique) dans une réponse.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **La session de base de donnees arrive par Depends(get_db). Une route ne cree jamais sa propre connexion (SessionLocal(), create_engine) ; pas de variable globale modifiable.**
+  Pourquoi : une connexion créée dans chaque route n'est jamais fermée proprement et ne peut pas être remplacée dans les tests.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend lit les fichiers de routes ; une connexion créée dans une route revient au Developer.
+
+- **La configuration est lue a un seul endroit, app/core/config.py ; la gestion des erreurs et les middlewares sont dans app/core/.**
+  Pourquoi : une variable d'environnement lue à dix endroits ne se change pas en un seul.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend signale un os.getenv lu ailleurs que dans app/core/ (avertissement).

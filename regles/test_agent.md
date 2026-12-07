@@ -32,3 +32,10 @@
   Pourquoi : un test en échec doit dire tout de suite ce qui ne marche plus.
   Origine : standards de programmation GENIELab, partie 1.
   Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+## Standards GENIELab : backend
+
+- **Range les tests par domaine : tests/reservations/, tests/utilisateurs/ ; un test qui traverse plusieurs domaines va dans tests/parcours/.**
+  Pourquoi : on retrouve tout de suite les tests d'un domaine quand il change.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).

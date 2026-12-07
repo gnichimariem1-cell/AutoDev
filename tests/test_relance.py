@@ -12,7 +12,7 @@ from tests.sorties import BESOIN, SORTIE_DEV, SORTIE_DOCKER, SORTIE_FRONTEND
 def test_erreurs_passageres_reconnues():
     assert noeuds.est_erreur_passagere(TimeoutError("lent"))
     assert noeuds.est_erreur_passagere(subprocess.TimeoutExpired("claude", 1200))
-    assert noeuds.est_erreur_passagere(requests.ConnectionError("Ollama injoignable"))
+    assert noeuds.est_erreur_passagere(requests.ConnectionError("connexion coupee"))
     assert noeuds.est_erreur_passagere(RuntimeError("API Error: 529 Overloaded"))
 
 

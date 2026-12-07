@@ -29,7 +29,7 @@ from pathlib import Path
 
 from src.common.logging_config import configurer_logging
 from src.common.schemas import BesoinUtilisateur
-from src.agent_orchestrateur.experience import titre_affiche
+from src.agent_orchestrateur.titres import titre_affiche
 
 logger = configurer_logging()
 
@@ -43,6 +43,7 @@ ARRETE_MACHINE = "arrete (machine)"
 REMIS = "remis dans la file"
 A_APPROUVER = "user stories a approuver"
 MESSAGE_A_APPROUVER = "à approuver dans « Run en cours », sous la carte Product Owner"
+MESSAGE_A_DECIDER = "remarques de sécurité à décider dans « Run en cours », sous la carte Sécurité"
 ARRETE_MAIN = "arrete a ta demande"
 
 
@@ -147,7 +148,7 @@ class FileAttente:
     # --- Actions de la Vue ---
 
     def ajouter(self, besoin: BesoinUtilisateur) -> ElementFile:
-        titre = titre_affiche(besoin)  # « Labo IA · B · tests après le code » pour une experience
+        titre = titre_affiche(besoin)  # « Labo IA · modification 2 » pour une modification
         with self._verrou:
             for e in self.elements:
                 if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE, ARRETE_MAIN) and meme_projet(e.titre, titre):
@@ -284,6 +285,11 @@ class FileAttente:
                 # La suite ecrirait dans le meme output/ : la file attend l'approbation
                 self._finir(element, A_APPROUVER, MESSAGE_A_APPROUVER)
                 self.mettre_en_pause(f"{element.titre} : user stories a approuver")
+                return
+            if etat.get("_a_decider"):
+                # Meme principe : la suite ecrirait dans le meme output/
+                self._finir(element, A_APPROUVER, MESSAGE_A_DECIDER)
+                self.mettre_en_pause(f"{element.titre} : remarques de securite a decider (a approuver)")
                 return
             if etat.get("_arrete"):
                 # Arret demande dans « Run en cours » : la file attend que tu reprennes

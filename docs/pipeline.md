@@ -27,6 +27,9 @@ graph TD;
 	dockerization(dockerization)
 	validation_docker(validation_docker)
 	correction_docker(correction_docker)
+	securite(securite)
+	correction_securite(correction_securite)
+	decision_securite(decision_securite<hr/><small><em>__interrupt = before</em></small>)
 	generation_e2e(generation_e2e)
 	e2e(e2e)
 	correction_e2e(correction_e2e)
@@ -36,9 +39,8 @@ graph TD;
 	__start__ --> po;
 	approbation -.-> architect;
 	approbation -.-> po;
-	architect -.-> developer;
 	architect -. &nbsp;abandon&nbsp; .-> echec;
-	architect -.-> test_agent;
+	architect -. &nbsp;continuer&nbsp; .-> test_agent;
 	correction_backend -. &nbsp;abandon&nbsp; .-> echec;
 	correction_backend -. &nbsp;continuer&nbsp; .-> qa_backend;
 	correction_docker -. &nbsp;abandon&nbsp; .-> echec;
@@ -47,9 +49,13 @@ graph TD;
 	correction_e2e -. &nbsp;abandon&nbsp; .-> echec;
 	correction_frontend -. &nbsp;abandon&nbsp; .-> echec;
 	correction_frontend -. &nbsp;continuer&nbsp; .-> qa_frontend;
+	correction_securite -. &nbsp;abandon&nbsp; .-> echec;
+	correction_securite -. &nbsp;continuer&nbsp; .-> securite;
+	decision_securite -. &nbsp;corriger&nbsp; .-> correction_securite;
+	decision_securite -. &nbsp;abandon&nbsp; .-> echec;
+	decision_securite -. &nbsp;ok&nbsp; .-> generation_e2e;
 	developer -. &nbsp;abandon&nbsp; .-> echec;
-	developer -.-> qa_backend;
-	developer -.-> test_agent;
+	developer -. &nbsp;continuer&nbsp; .-> qa_backend;
 	dockerization -. &nbsp;abandon&nbsp; .-> echec;
 	dockerization -. &nbsp;continuer&nbsp; .-> validation_docker;
 	e2e -. &nbsp;fin&nbsp; .-> __end__;
@@ -71,12 +77,15 @@ graph TD;
 	qa_frontend -. &nbsp;abandon&nbsp; .-> echec;
 	revision_tests -. &nbsp;abandon&nbsp; .-> echec;
 	revision_tests -. &nbsp;continuer&nbsp; .-> qa_backend;
-	test_agent -.-> developer;
+	securite -. &nbsp;corriger&nbsp; .-> correction_securite;
+	securite -. &nbsp;decider&nbsp; .-> decision_securite;
+	securite -. &nbsp;abandon&nbsp; .-> echec;
+	securite -. &nbsp;ok&nbsp; .-> generation_e2e;
+	test_agent -. &nbsp;continuer&nbsp; .-> developer;
 	test_agent -. &nbsp;abandon&nbsp; .-> echec;
-	test_agent -.-> qa_backend;
 	validation_docker -. &nbsp;corriger&nbsp; .-> correction_docker;
 	validation_docker -. &nbsp;abandon&nbsp; .-> echec;
-	validation_docker -. &nbsp;ok&nbsp; .-> generation_e2e;
+	validation_docker -. &nbsp;ok&nbsp; .-> securite;
 	echec --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0

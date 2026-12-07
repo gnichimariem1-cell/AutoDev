@@ -23,32 +23,6 @@ def apres_approbation(etat: EtatPipeline) -> str:
     return "po" if etat.get("renvoyer_po") else "architect"
 
 
-def ordre_tests(etat: EtatPipeline) -> str:
-    """"avant" (pipeline normal), "apres" ou "sans" : voir l'onglet « Experience »."""
-    return getattr(etat.get("besoin"), "ordre_tests", "avant") or "avant"
-
-
-def apres_architect(etat: EtatPipeline) -> str:
-    """Le Test Agent avant le code (normal), sinon directement le Developer."""
-    if etat.get("erreur"):
-        return "abandon"
-    return "test_agent" if ordre_tests(etat) == "avant" else "developer"
-
-
-def apres_test_agent(etat: EtatPipeline) -> str:
-    """Tests ecrits avant le code : le Developer ; ecrits apres : on les lance."""
-    if etat.get("erreur"):
-        return "abandon"
-    return "qa_backend" if ordre_tests(etat) == "apres" else "developer"
-
-
-def apres_developer(etat: EtatPipeline) -> str:
-    """Experience « tests apres le code » : le Test Agent ecrit les tests maintenant."""
-    if etat.get("erreur"):
-        return "abandon"
-    return "test_agent" if ordre_tests(etat) == "apres" else "qa_backend"
-
-
 def router_qa_backend(etat: EtatPipeline) -> str:
     if etat.get("erreur"):
         return "abandon"
@@ -81,6 +55,28 @@ def router_validation_docker(etat: EtatPipeline) -> str:
     if rapport.erreur_environnement or etat["tentative_docker"] >= MAX_TENTATIVES:
         return "abandon"
     return "corriger"
+
+
+def router_securite(etat: EtatPipeline) -> str:
+    """Apres l'Agent Securite : "ok" vers l'Agent E2E, "corriger" (l'agent qui a ecrit
+    le fichier), ou "abandon" apres MAX_TENTATIVES."""
+    if etat.get("erreur"):
+        return "abandon"
+    if etat["rapport_securite"].succes:
+        from src.agent_securite.securite import pause_active, a_decider
+        if pause_active() and not etat.get("securite_decidee") and a_decider(etat["rapport_securite"]):
+            return "decider"  # pause : l'utilisateur choisit avant l'Agent E2E
+        return "ok"
+    if etat["tentative_securite"] >= MAX_TENTATIVES:
+        return "abandon"
+    return "corriger"
+
+
+def apres_decision_securite(etat: EtatPipeline) -> str:
+    """Apres tes choix : les remarques envoyees partent a leur agent, sinon l'Agent E2E."""
+    if etat.get("erreur"):
+        return "abandon"
+    return "corriger" if etat["rapport_securite"].corrections else "ok"
 
 
 def router_e2e(etat: EtatPipeline) -> str:

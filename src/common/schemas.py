@@ -15,10 +15,9 @@ class BesoinUtilisateur(BaseModel):
     origine: str = ""
     # True : le run s'arrete apres le Product Owner pour faire relire les user stories
     relire_user_stories: bool = False
-    # Experience sur l'ordre des tests (onglet « Experience ») : "avant" = pipeline normal,
-    # "apres" = le Test Agent ecrit les tests apres le code, "sans" = aucun Test Agent
+    # Ancienne experience sur l'ordre des tests (supprimee) : gardes seulement pour lire les
+    # anciens runs ; le pipeline ecrit toujours les tests avant le code
     ordre_tests: Literal["avant", "apres", "sans"] = "avant"
-    # Experience : run dont les user stories et l'architecture sont reprises (vide : run normal)
     experience_de: str = ""
     # « Demander une modification » : run dont on repart (code, user stories...), ce qui doit
     # changer, et le numero de la modification (« Labo IA · modification 2 »)
@@ -128,6 +127,35 @@ class RapportQAFrontend(BaseModel):
     # Signales sans bloquer le run (ex : route d'API introuvable, Node absent)
     avertissements: list[str] = []
     controles: list[ControleQA] = []
+
+class RemarqueSecurite(BaseModel):
+    """Une remarque de la revue OWASP par Claude : signalee, l'utilisateur decide"""
+    id: str = ""
+    categorie: str
+    confiance: Literal["forte", "moyenne", "faible"] = "moyenne"
+    user_story: str = ""
+    fichier: str
+    ligne: int = 0
+    probleme: str
+    explication: str = ""
+    proposition: str = ""
+    decision: Literal["", "envoyee", "ignoree"] = ""  # vide : pas encore decidee
+    note_decision: str = ""
+    # Mode mixte : confiance forte ET contraire a une user story approuvee -> envoyee par l'orchestrateur
+    auto: bool = False
+
+class RapportSecurite(BaseModel):
+    """Sortie de l'Agent Securite (controles sans IA, voir src/agent_securite/securite.py)"""
+    succes: bool
+    erreurs: list[str] = []
+    avertissements: list[str] = []
+    controles: list[ControleQA] = []
+    # Problemes bloquants, par agent qui les corrige : {"Developer": [...], "Frontend": [...]}
+    corrections: dict[str, list[str]] = {}
+    # Revue OWASP par Claude : remarques signalees, jamais bloquantes
+    remarques: list[RemarqueSecurite] = []
+    # Remarques corrigees automatiquement aux essais precedents (gardees pour le rapport)
+    corrigees_auto: list[RemarqueSecurite] = []
 
 class SortieDockerization(BaseModel):
     """Sortie du Dockerization Agent"""

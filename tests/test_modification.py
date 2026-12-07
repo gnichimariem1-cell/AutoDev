@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from src.agent_orchestrateur import modification as modif, orchestrateur
-from src.agent_orchestrateur.experience import titre_affiche
+from src.agent_orchestrateur.titres import titre_affiche
 from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline, executer_pipeline_en_direct, reprendre_pipeline_en_direct, etat_du_run, historique_runs)
 from src.common.schemas import SortiePO, UserStory, CasDeTest, ScenarioE2E, SortieTestAgent

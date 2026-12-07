@@ -42,7 +42,7 @@ from src.common.logging_config import configurer_logging
 from src.agent_orchestrateur.graphe import construire_graphe, LIMITE_RECURSION
 from src.agent_orchestrateur.sauvegarde import creer_checkpointer
 from src.agent_orchestrateur import instantanes
-from src.agent_orchestrateur.experience import titre_affiche
+from src.agent_orchestrateur.titres import titre_affiche
 
 logger = configurer_logging()
 
@@ -164,6 +164,10 @@ def _suivre(entree, config: dict, etat: dict):
         etat["_a_approuver"] = True
         yield "approbation", etat
         return
+    if en_attente_de_decision(config["configurable"]["thread_id"]):
+        etat["_a_decider"] = True
+        yield "decision_securite", etat
+        return
 
     if etat["succes"]:
         logger.info("=== Run termine avec SUCCES pour '%s' ===", etat["besoin"].titre_projet)
@@ -186,9 +190,6 @@ def executer_pipeline_en_direct(besoin: BesoinUtilisateur, dossier_backend="outp
         "dossier_docker": dossier_docker,
         "succes": True,
     }
-    if besoin.experience_de:
-        yield from _demarrer_experience(etat, besoin.experience_de)
-        return
     if besoin.modification_de:
         yield from _demarrer_modification(etat, besoin.modification_de)
         return
@@ -216,22 +217,6 @@ def _demarrer_modification(etat: dict, id_origine: str):
     logger.info("=== Modification '%s' du run '%s' : code repris (%d fichiers), demande : %s ===",
                 etat["id_run"], id_origine, restaure["reecrits"], etat["besoin"].demande_modification[:200])
     yield from _suivre(dict(etat), _config(etat["id_run"]), etat)
-
-
-def _demarrer_experience(etat: dict, id_depart: str):
-    """Run de l'experience sur l'ordre des tests : il reprend les user stories et
-    l'architecture du run de depart (ni refaites ni repayees) et commence apres
-    l'Architect. Une premiere version du code (« depart ») note l'heure du debut."""
-    depart = etat_du_run(id_depart)
-    if not depart.get("user_stories") or not depart.get("architecture"):
-        raise RepriseImpossible(f"Le run '{id_depart}' n'a pas d'user stories et d'architecture a reprendre.")
-    etat.update(user_stories=depart["user_stories"], architecture=depart["architecture"])
-    config = _config(etat["id_run"])
-    GRAPHE.update_state(config, dict(etat), as_node="architect")
-    instantanes.enregistrer(etat["dossier_docker"], etat["id_run"], "depart", libelle="départ de l'expérience")
-    logger.info("=== Experience '%s' (%s) : user stories et architecture reprises de '%s' ===",
-                etat["id_run"], etat["besoin"].ordre_tests, id_depart)
-    yield from _suivre(None, config, etat)
 
 
 def executer_pipeline(besoin: BesoinUtilisateur, dossier_backend="output/backend", dossier_frontend="output/frontend", dossier_docker="output"):
@@ -305,14 +290,14 @@ ETAPES_REJOUABLES = {
     "QA frontend": "qa_frontend",
     "Dockerization": "dockerization",
     "Validation Docker": "validation_docker",
+    "Sécurité": "securite",
     "Agent E2E": "generation_e2e",
     "Tests E2E": "e2e",
 }
 
 
 def etapes_atteintes(id_run: str) -> set[str]:
-    """Noeuds que le run a atteints (un run de l'experience commence au Developer ou au
-    Test Agent : on ne peut pas le relancer a partir du Product Owner)."""
+    """Noeuds que le run a atteints (on ne relance qu'a partir d'une etape vraiment faite)."""
     config = {"configurable": {"thread_id": id_run}}
     return {s.next[0] for s in GRAPHE.get_state_history(config) if s.next}
 
@@ -413,6 +398,8 @@ def etat_du_run(id_run: str) -> dict:
     etat = dict(snapshot.values or {})
     if snapshot.next == ("approbation",):
         etat["_a_approuver"] = True
+    elif snapshot.next == ("decision_securite",):
+        etat["_a_decider"] = True
     elif snapshot.next and etat:
         etat["_interrompu"] = snapshot.next[0]  # arrete avant cette etape (a la demande ou application fermee)
     return etat
@@ -421,6 +408,18 @@ def etat_du_run(id_run: str) -> dict:
 def en_attente_d_approbation(id_run: str) -> bool:
     """Le run s'est arrete apres le Product Owner : ses user stories attendent d'etre relues."""
     return GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next == ("approbation",)
+
+
+def en_attente_de_decision(id_run: str) -> bool:
+    """Le run s'est arrete apres la Securite : des remarques de Claude attendent tes choix."""
+    return GRAPHE.get_state({"configurable": {"thread_id": id_run}}).next == ("decision_securite",)
+
+
+def preparer_decision_securite(id_run: str, choix: dict) -> None:
+    """Avant de reprendre un run en pause « a decider » : tes choix, remarque par remarque."""
+    if not en_attente_de_decision(id_run):
+        raise RepriseImpossible(f"Le run '{id_run}' n'attend pas de décision de sécurité.")
+    GRAPHE.update_state({"configurable": {"thread_id": id_run}}, {"choix_securite": dict(choix)})
 
 
 def preparer_approbation(id_run: str, precisions: str = "", user_stories=None, renvoyer_po=None) -> None:
@@ -488,6 +487,8 @@ def historique_runs(limite: int = 30) -> list[dict]:
             statut, etape = "PLANTAGE", valeurs.get("etape", "")
         elif snapshot.next == ("approbation",):
             statut, etape = "A APPROUVER", "po"
+        elif snapshot.next == ("decision_securite",):
+            statut, etape = "A DECIDER", "securite"
         elif snapshot.next:
             statut, etape = "INTERROMPU", snapshot.next[0]
         elif valeurs.get("succes"):
@@ -515,9 +516,7 @@ def historique_runs(limite: int = 30) -> list[dict]:
         archive = marqueur.exists() and marqueur.read_text().strip() != id_run
         besoin = valeurs.get("besoin")
         runs.append({"id_run": id_run, "titre": titre_affiche(besoin) if besoin else id_run,
-                     "experience_de": getattr(besoin, "experience_de", "") if besoin else "",
                      "modification_de": getattr(besoin, "modification_de", "") if besoin else "",
-                     "ordre_tests": getattr(besoin, "ordre_tests", "avant") if besoin else "avant",
                      "architecture": bool(valeurs.get("architecture")),
                      "date": _date_du_run(id_run), "statut": statut, "etape": etape, "archive": archive})
     return runs

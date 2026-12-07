@@ -96,14 +96,14 @@ def test_analyser_demande_remonte_l_erreur_de_claude(mock_run):
         analyser_demande(CLAIRE)
 
 
-@patch("src.agent_po.product_owner.requests.post")
-def test_le_po_ne_recoit_pas_les_champs_de_suivi(mock_post):
+@patch("src.agent_po.product_owner.subprocess.run")
+def test_le_po_ne_recoit_pas_les_champs_de_suivi(mock_run):
     from src.agent_po.product_owner import generer_user_stories
     reponse = {"user_stories": [{"id": "US1", "titre": "Login", "description": "creer tache marquer terminee",
                                  "criteres_acceptation": ["c"], "priorite": "haute"}]}
-    mock_post.return_value = SimpleNamespace(json=lambda: {"response": json.dumps(reponse)}, raise_for_status=lambda: None)
+    mock_run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(reponse), stderr="")
     generer_user_stories(CLAIRE.model_copy(update={"demande_verifiee": True, "origine": "scenario B"}))
-    prompt = mock_post.call_args.kwargs["json"]["prompt"]
+    prompt = mock_run.call_args.kwargs["input"]
     assert "demande_verifiee" not in prompt and "scenario B" not in prompt
 
 

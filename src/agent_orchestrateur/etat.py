@@ -11,7 +11,7 @@ from typing import TypedDict
 from src.common.schemas import (
     BesoinUtilisateur, SortiePO, SortieArchitecte, SortieDev, RapportQA,
     SortieFrontend, RapportQAFrontend, SortieDockerization, RapportValidationDocker,
-    SortieTestAgent, SortieAgentE2E, RapportE2E, AnalyseDemande,
+    SortieTestAgent, SortieAgentE2E, RapportE2E, AnalyseDemande, RapportSecurite,
 )
 
 MAX_TENTATIVES = int(os.environ.get("MAX_TENTATIVES", 3))
@@ -54,6 +54,13 @@ class EtatPipeline(TypedDict, total=False):
     rapport_frontend: RapportQAFrontend
     rapport_dockerisation: SortieDockerization
     rapport_validation_docker: RapportValidationDocker
+    # Agent Securite (apres la Validation Docker), et ce que sa correction a casse (tests, QA frontend)
+    rapport_securite: RapportSecurite
+    regressions_securite: list[str]
+    # Pause « a decider » : tes choix ({"R1": {"decision": "envoyee"|"ignoree", "note": ...}}),
+    # et la pause deja faite (une seule par run)
+    choix_securite: dict
+    securite_decidee: bool
     # Tests de bout en bout : scenarios de l'Agent E2E, leur version de reference (protegee), resultat
     plan_e2e: SortieAgentE2E
     e2e_originaux: dict[str, str]
@@ -63,6 +70,7 @@ class EtatPipeline(TypedDict, total=False):
     tentative_backend: int
     tentative_frontend: int
     tentative_docker: int
+    tentative_securite: int
     tentative_e2e: int
 
     # Resultat : succes, et en cas d'echec l'etape ou le pipeline s'est arrete :

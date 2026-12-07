@@ -26,14 +26,16 @@ from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline_en_direct, reprendre_pipeline_en_direct, point_de_reprise, RepriseImpossible,
     rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES, etapes_atteintes,
     historique_runs, etat_du_run, FICHIER_ID_RUN, etapes_non_effectuees, DOSSIER_ARCHIVES,
-    preparer_approbation, en_attente_d_approbation, demander_arret, annuler_arret, arret_demande, arret_cible, versions_du_code,
+    preparer_approbation, en_attente_d_approbation, en_attente_de_decision, preparer_decision_securite, demander_arret, annuler_arret, arret_demande, arret_cible, versions_du_code,
     restaurer_version,
 )
 from src.agent_orchestrateur.instantanes import resume as resume_version, version_du_checkpoint, lire_versions
-from src.agent_orchestrateur import experience
-from src.agent_orchestrateur.experience import titre_affiche
+from src.agent_orchestrateur.titres import titre_affiche
 from src.agent_orchestrateur import modification as modif
 from src.agent_orchestrateur import approbation as appro
+from src.agent_orchestrateur import historique_git
+from src.agent_securite import decisions as decisions_securite
+from src.agent_securite.securite import a_decider
 from src.agent_orchestrateur.file_attente import (
     FileAttente, ProjetDejaDansLaFile, meme_projet, chemin_par_defaut, conseil, EN_ATTENTE, EN_COURS, TERMINE, ECHEC, ARRETE_MACHINE, REMIS,
     A_APPROUVER, ARRETE_MAIN,
@@ -209,6 +211,89 @@ def _tableau_controles(controles, style_table, style_th, style_td) -> str:
             f"<th {style_th}>Détail</th><th {style_th}>Si échec</th></tr>{lignes}</table>")
 
 
+def bilan_revue(resultat) -> dict:
+    """Remarques de Claude du run, avec tes decisions : corrigees (seules ou envoyees par toi),
+    ignorees, a decider. Les avertissements sans IA (bandit moyen, Docker...) a part."""
+    rapport = resultat.get("rapport_securite")
+    remarques = decisions_securite.avec_decisions(resultat.get("id_run", ""), getattr(rapport, "remarques", None) or [])
+    auto = list(getattr(rapport, "corrigees_auto", None) or [])
+    return {"corrigees": len(auto) + sum(1 for r in remarques if r.decision == "envoyee" or (r.auto and not r.decision)),
+            "ignorees": sum(1 for r in remarques if r.decision == "ignoree"),
+            "a_decider": sum(1 for r in remarques if not r.decision and not r.auto),
+            "total": len(auto) + len(remarques),
+            "sans_ia": [a for a in getattr(rapport, "avertissements", None) or [] if not a.startswith("Revue IA")]}
+
+
+def texte_revue(bilan) -> str:
+    """« revue de Claude : 4 remarques (1 corrigée, 3 ignorées) » ; vide sans remarque."""
+    if not bilan["total"]:
+        return ""
+    morceaux = [f"{bilan[cle]} {mot}" for cle, mot in (("corrigees", "corrigée(s)"), ("ignorees", "ignorée(s)"),
+                                                       ("a_decider", "à décider")) if bilan[cle]]
+    return f"revue de Claude : {bilan['total']} remarque(s) ({', '.join(morceaux)})"
+
+
+DECISIONS_REMARQUE = {"envoyee": ("envoyée au Developer", "#047857"), "ignoree": ("ignorée", "#6B7280")}
+
+
+STYLE_BOUTON_REMARQUE = ("min-height:30px;padding:0 12px;border-radius:8px;font-size:13px;font-weight:600;"
+                         "cursor:pointer;margin-right:8px;border:1px solid ")
+
+
+def _boutons_choix(r, id_run, choix) -> str:
+    """Pendant la pause « a decider » : les deux choix, le choix fait en couleur (un second clic l'annule)."""
+    fait = (choix or {}).get(r.id, {})
+    envoi = fait.get("decision") == "envoyee"
+    ignore = fait.get("decision") == "ignoree"
+    raison = (f'<div style="margin-top:6px;font-size:13px;color:#4A4A45">Raison : {_e(fait.get("note") or "—")}</div>'
+              if ignore else "")
+    return (
+        '<div style="margin-top:8px">'
+        f'<button type="button" data-remarque-action="choisir-envoyer|{_e(id_run)}|{_e(r.id)}" style="{STYLE_BOUTON_REMARQUE}'
+        f'{"#F97316;background:#F97316;color:#FFFFFF" if envoi else "#D1D5DB;background:#FFFFFF;color:#374151"}">'
+        f'{"✓ " if envoi else ""}Envoyer au Developer</button>'
+        f'<button type="button" data-remarque-action="choisir-ignorer|{_e(id_run)}|{_e(r.id)}" style="{STYLE_BOUTON_REMARQUE}'
+        f'{"#6B7280;background:#E5E7EB;color:#111827" if ignore else "#D1D5DB;background:#FFFFFF;color:#374151"}">'
+        f'{"✓ " if ignore else ""}Ignorer</button></div>{raison}')
+
+
+def _cartes_remarques(remarques, id_run="", choix=None) -> str:
+    """Une carte par remarque de la revue OWASP de Claude : categorie, confiance, user story,
+    fichier et ligne, proposition, et la decision si elle est prise (sinon, avec id_run :
+    les boutons « Envoyer au Developer » et « Ignorer »)."""
+    cartes = ""
+    for r in remarques:
+        decision = ""
+        if r.auto and not r.decision:
+            decision = ('<div style="margin-top:6px;font-size:13px;font-weight:600;color:#047857">'
+                        "Envoyée automatiquement à l'agent du fichier : confiance forte et contraire à "
+                        f"{_e(r.user_story)}</div>")
+        elif not r.decision and id_run and choix is not None:
+            decision = _boutons_choix(r, id_run, choix)
+        elif not r.decision and id_run:
+            decision = (
+                '<div style="margin-top:8px">'
+                f'<button type="button" data-remarque-action="envoyer|{_e(id_run)}|{_e(r.id)}" '
+                f'style="{STYLE_BOUTON_REMARQUE}#F97316;background:#F97316;color:#FFFFFF">Envoyer au Developer</button>'
+                f'<button type="button" data-remarque-action="ignorer|{_e(id_run)}|{_e(r.id)}" '
+                f'style="{STYLE_BOUTON_REMARQUE}#D1D5DB;background:#FFFFFF;color:#374151">Ignorer (faux problème)</button>'
+                "</div>")
+        if r.decision:
+            texte, couleur = DECISIONS_REMARQUE.get(r.decision, (r.decision, "#374151"))
+            decision = (f'<div style="margin-top:6px;font-size:13px;font-weight:600;color:{couleur}">'
+                        f"Décision : {_e(texte)}{' — ' + _e(r.note_decision) if r.note_decision else ''}</div>")
+        us = f' · {_e(r.user_story)}' if r.user_story else ""
+        cartes += (
+            '<div style="border:1px solid #F5D9A8;background:#FFFBEB;border-radius:10px;padding:10px 12px;'
+            'margin-bottom:8px;font-size:13.5px">'
+            f'<div style="margin-bottom:4px"><b>{_e(r.id)}</b> · <span style="font-weight:700;color:#92400E">'
+            f'{_e(r.categorie)}</span> · confiance {_e(r.confiance)}{us}</div>'
+            f'<div><b>{_e(r.probleme)}</b> {_e(r.explication)}</div>'
+            f'<div style="margin-top:4px;color:#4A4A45"><code>{_e(r.fichier)}</code> ligne {r.ligne}'
+            f'{" · Proposition : " + _e(r.proposition) if r.proposition else ""}</div>{decision}</div>')
+    return cartes
+
+
 def _section_qa_frontend(resultat) -> str:
     rapport_fe = resultat.get("rapport_frontend")
     if not rapport_fe:
@@ -256,6 +341,20 @@ def _section_validation_docker(resultat) -> str:
     return texte
 
 
+def _section_securite(resultat) -> str:
+    rapport = resultat.get("rapport_securite")
+    if not rapport:
+        return "Securite\n   (non atteinte)\n"
+    texte = (f"Securite — {'OK' if rapport.succes else 'ECHEC'} (tentative {resultat.get('tentative_securite', '?')})\n"
+             + "\n".join(f"   - {c.nom} : {c.resultat} — {c.detail}" for c in rapport.controles) + "\n")
+    if rapport.erreurs:
+        texte += "   A corriger :\n" + "\n".join(f"     - {e}" for e in rapport.erreurs) + "\n"
+    for r in decisions_securite.avec_decisions(resultat.get("id_run", ""), getattr(rapport, "remarques", None) or []):
+        texte += (f"   Remarque de Claude {r.id} [{r.categorie}, confiance {r.confiance}] {r.fichier} ligne {r.ligne} : "
+                  f"{r.probleme}{' — ' + r.decision if r.decision else ''}\n")
+    return texte
+
+
 def _section_agent_e2e(resultat) -> str:
     plan = resultat.get("plan_e2e")
     if not plan:
@@ -295,6 +394,7 @@ SECTIONS = {
     "QA Frontend": _section_qa_frontend,
     "Dockerization": _section_dockerization,
     "Validation Docker": _section_validation_docker,
+    "Sécurité": _section_securite,
     "Agent E2E": _section_agent_e2e,
     "Tests E2E": _section_tests_e2e,
 }
@@ -316,6 +416,9 @@ LIBELLES_NOEUDS = {
     "dockerization": "Dockerization Agent",
     "validation_docker": "Docker Validation Agent",
     "correction_docker": "Correction de la config Docker",
+    "securite": "Agent Securite",
+    "correction_securite": "Correction de securite",
+    "decision_securite": "Tes choix sur les remarques de securite",
     "generation_e2e": "Agent E2E",
     "e2e": "Tests E2E",
     "correction_e2e": "Correction apres les tests E2E",
@@ -335,6 +438,9 @@ def _ligne_titre(resultat) -> str:
     if resultat.get("_a_approuver"):
         return ("⏸ A APPROUVER — réponds aux questions du Product Owner dans « Run en cours », "
                 "puis approuve les user stories")
+    if resultat.get("_a_decider"):
+        return ("⏸ A DECIDER — choisis pour chaque remarque de sécurité (carte Sécurité), "
+                "puis « Valider mes choix et continuer »")
     noeud_en_cours = resultat.get("_en_cours")
     if not noeud_en_cours and not resultat.get("erreur") and (resultat.get("_arrete") or resultat.get("_interrompu")):
         quand = (f"arrete a ta demande apres « {_libelle_etape(resultat['_arrete'])} »" if resultat.get("_arrete")
@@ -628,12 +734,13 @@ ETAPES_BARRE = [
     ("qa_frontend", "QA Frontend", "rapport_frontend"),
     ("dockerization", "Dockerization", "rapport_dockerisation"),
     ("validation_docker", "Validation Docker", "rapport_validation_docker"),
+    ("securite", "Sécurité", "rapport_securite"),
     ("generation_e2e", "Agent E2E", "plan_e2e"),
     ("e2e", "Tests E2E", "rapport_e2e"),
 ]
 # Etape d'echec final (cle "etape" de l'etat) -> noeud du controle concerne
 ETAPE_ECHEC_VERS_NOEUD = {"backend": "qa_backend", "frontend": "qa_frontend", "docker": "validation_docker",
-                          "e2e": "e2e"}
+                          "securite": "securite", "e2e": "e2e"}
 STYLES_ETAT = {
     "ok": ("#ECFDF5", "#10B981", "#047857", "✓ "),
     "en_cours": ("#FFF7ED", "#F97316", "#C2410C", "⏳ "),
@@ -646,7 +753,8 @@ STYLES_ETAT = {
 # Noeud de correction -> etape de la barre (son controle) : un run arrete avant une
 # correction reprendra sur ce controle
 CORRECTION_VERS_CONTROLE = {"correction_backend": "QA Backend", "correction_frontend": "QA Frontend",
-                            "correction_docker": "Validation Docker", "correction_e2e": "Tests E2E"}
+                            "correction_docker": "Validation Docker", "correction_securite": "Sécurité",
+                            "correction_e2e": "Tests E2E"}
 
 
 def etats_des_etapes(resultat) -> list[tuple[str, str, str]]:
@@ -660,19 +768,15 @@ def etats_des_etapes(resultat) -> list[tuple[str, str, str]]:
     if not en_cours and not resultat.get("succes") and not plantage:
         echec_final = ETAPE_ECHEC_VERS_NOEUD.get(resultat.get("etape"))
 
-    # Experience sur l'ordre des tests : Test Agent apres le Developer, ou pas de Test Agent
-    ordre = getattr(resultat.get("besoin"), "ordre_tests", "avant")
     etapes, actif_trouve = [], False
     for noeud, libelle, cle in ETAPES_BARRE:
         valeur = resultat.get(cle)
         etat, detail = "attente", ""
-        if noeud == "test_agent" and ordre == "sans":
-            etat, detail = "attention", "non utilisé"
-        elif (noeud == "test_agent" and ordre == "apres" and valeur is None
-              and resultat.get("sortie_dev") is None and noeud != plantage):
-            detail = "après le Developer"
-        elif noeud == plantage:
+        if noeud == plantage:
             etat, detail = "ko", "a preciser" if resultat.get("demande_a_preciser") else "plantage"
+        elif (noeud == "securite" and valeur is None
+              and (resultat.get("plan_e2e") is not None or resultat.get("_depart") in ("generation_e2e", "e2e"))):
+            detail = "run d'avant l'Agent Sécurité"  # run lance avant cette etape : rien a afficher
         elif valeur is not None:
             etat = "ok"
             if noeud == "test_agent":
@@ -699,10 +803,19 @@ def etats_des_etapes(resultat) -> list[tuple[str, str, str]]:
                         etat, detail = "ko", "machine"
                     elif not valeur.succes or getattr(valeur, "ignores", None):
                         etat = "attention"  # en echec, ou des scenarios n'ont rien verifie
-            if noeud in ("qa_backend", "qa_frontend", "validation_docker") and not valeur.succes:
+            if noeud == "securite":
+                detail = _resume_controles([c for c in valeur.controles if "(IA)" not in c.nom])
+                bilan = bilan_revue(resultat)
+                # « ! » seulement s'il reste quelque chose a regarder : une remarque a decider, ou
+                # un avertissement sans IA. Toutes les remarques decidees : la Securite est faite (vert)
+                if valeur.succes and (bilan["a_decider"] or bilan["sans_ia"]):
+                    etat = "attention"
+                if resultat.get("_a_decider"):
+                    etat, detail = "en_cours", f"⏸ {len(a_decider(valeur))} remarque(s) à décider"
+            if noeud in ("qa_backend", "qa_frontend", "validation_docker", "securite") and not valeur.succes:
                 tentative = resultat.get(
                     {"qa_backend": "tentative_backend", "qa_frontend": "tentative_frontend",
-                     "validation_docker": "tentative_docker"}[noeud], 1)
+                     "validation_docker": "tentative_docker", "securite": "tentative_securite"}[noeud], 1)
                 if noeud == "validation_docker" and not valeur.docker_disponible:
                     etat, detail = "attention", "non effectuee"
                 elif noeud == echec_final or not en_cours:
@@ -753,11 +866,12 @@ def barre_etapes(resultat) -> str:
 # --- Interface : onglets « Run en cours » et « Runs existants » ---
 COLONNES_HISTORIQUE = ["Projet", "Date", "Résultat", "Arrêté à"]
 ETAPES_ECHEC_LISIBLES = {"backend": "QA Backend", "frontend": "QA Frontend", "docker": "Validation Docker",
+                         "securite": "Sécurité",
                          "docker (machine)": "Validation Docker (machine)", "e2e": "Tests E2E",
                          "e2e (machine)": "Tests E2E (machine)",
                          "docker (non effectuee)": "Validation Docker (Docker non joignable)",
                          "e2e (non effectues)": "Tests E2E (Docker non joignable)"}
-COULEURS_STATUT = {"A APPROUVER": ("#FFF7ED", "#C2410C"), "ECHECS E2E": ("#FFFBEB", "#B45309"), "VALIDATION INCOMPLETE": ("#FFFBEB", "#B45309"),
+COULEURS_STATUT = {"A APPROUVER": ("#FFF7ED", "#C2410C"), "A DECIDER": ("#FFF7ED", "#C2410C"), "ECHECS E2E": ("#FFFBEB", "#B45309"), "VALIDATION INCOMPLETE": ("#FFFBEB", "#B45309"),
                    "BLOCAGE MACHINE": ("#F5F3FF", "#6D28D9"), "SUCCES": ("#ECFDF5", "#047857"), "ECHEC": ("#FEF2F2", "#B91C1C"),
                    "PLANTAGE": ("#FEF2F2", "#B91C1C"), "INTERROMPU": ("#FFF7ED", "#C2410C"),
                    "EN COURS": ("#FFF7ED", "#C2410C"), "A PRECISER": ("#FFFBEB", "#B45309")}
@@ -771,12 +885,15 @@ MESSAGES_ETAPE = {
     "QA Frontend": "Le QA verifie le frontend.",
     "Dockerization": "Le Dockerization Agent ecrit le Dockerfile et le docker-compose.",
     "Validation Docker": "Le Docker Validation Agent construit et demarre l'application pour verifier qu'elle marche.",
+    "Sécurité": "L'Agent Securite cherche, sans IA, les failles du code, des bibliotheques, des secrets et de Docker.",
     "Agent E2E": "L'Agent E2E ecrit des scenarios qui utilisent l'application comme un vrai utilisateur (API et navigateur).",
     "Tests E2E": "AutoDev demarre l'application et joue les scenarios E2E (API et navigateur Chromium).",
 }
 CORRECTEURS = {"QA Backend": "le Developer corrige le code",
                "QA Frontend": "le Frontend Agent corrige l'interface",
                "Validation Docker": "le Dockerization Agent corrige la configuration",
+               "Sécurité": "chaque probleme part vers l'agent qui a ecrit le fichier (Developer, Frontend "
+                           "ou Dockerization Agent)",
                "Tests E2E": "chaque scenario part vers celui qui peut le corriger (Agent E2E, Developer "
                             "ou Frontend Agent)"}
 # Sections repliables (<details>) : le suivi du run est redessine toutes les 5 s,
@@ -882,6 +999,42 @@ HEAD_AUTODEV = """<script>
   }, true);
 })();
 (() => {
+  // Remarques de securite de Claude : « Envoyer au Developer » (apres confirmation) ou
+  // « Ignorer » (avec une raison) ; meme principe que les autres boutons
+  if (window.__autodevActionsRemarque) return;
+  window.__autodevActionsRemarque = true;
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-remarque-action]');
+    if (!b) return;
+    e.preventDefault();
+    const [action, run, id] = b.dataset.remarqueAction.split('|');
+    let note = '';
+    if (action === 'choisir-envoyer' || action === 'choisir-ignorer') {
+      if (action === 'choisir-ignorer' && !b.textContent.startsWith('✓')) {
+        const raison = prompt('Pourquoi ignorer ' + id + ' ? (ex : faux problème, casse le https local)');
+        if (raison === null) return;
+        note = raison;
+      }
+      const bouton = document.querySelector('#bouton-action-remarque');
+      if (!bouton) return;
+      window.__autodevActionRemarque = [action === 'choisir-envoyer' ? 'choix_envoyee' : 'choix_ignoree', run, id, note].join('|');
+      bouton.click();
+      return;
+    }
+    if (action === 'envoyer') {
+      if (!confirm('Envoyer ' + id + ' au Developer ? Claude corrige le code, puis les tests sont relancés (quelques minutes).')) return;
+    } else {
+      const raison = prompt('Pourquoi ignorer ' + id + ' ? (ex : faux problème, casse le https local)');
+      if (raison === null) return;
+      note = raison;
+    }
+    const bouton = document.querySelector('#bouton-action-remarque');
+    if (!bouton) return;
+    window.__autodevActionRemarque = [action === 'envoyer' ? 'envoyee' : 'ignoree', run, id, note].join('|');
+    bouton.click();
+  }, true);
+})();
+(() => {
   // Boutons des lignes de la file d'attente (Retirer, Remettre) : meme principe
   if (window.__autodevActionsFile) return;
   window.__autodevActionsFile = true;
@@ -904,7 +1057,8 @@ CSS_AUTODEV = """
          border-radius: 12px !important; padding: 14px !important; gap: 10px !important; }
 .carte .prose, .carte .prose * { color: #374151 !important; }
 .suivi-run { gap: 6px !important; }
-#point-arret, #bouton-point-arret, #action-file, #bouton-action-file, #action-us, #bouton-action-us { display: none !important; }
+#point-arret, #bouton-point-arret, #action-file, #bouton-action-file, #action-us, #bouton-action-us,
+#action-remarque, #bouton-action-remarque { display: none !important; }
 .barre-arret { align-items: flex-end !important; }
 /* les cartes du suivi (gr.HTML) sont en retrait de 12 px : les questions s'alignent dessus, decalees de 24 px */
 .sous-po { margin-left: 36px !important; margin-right: 12px !important; box-sizing: border-box !important;
@@ -1108,6 +1262,8 @@ def statut_du_run(resultat) -> str:
         return "EN COURS"
     if resultat.get("_a_approuver"):
         return "A APPROUVER"
+    if resultat.get("_a_decider"):
+        return "A DECIDER"
     if resultat.get("demande_a_preciser"):
         return "A PRECISER"
     if resultat.get("erreur"):
@@ -1156,6 +1312,11 @@ def message_en_ce_moment(resultat) -> str:
                     "sa carte, réponds en un clic, puis valide : aucun code n'est écrit avant.")
         return (f"Le Product Owner a écrit {len(stories)} user stories, sans question. Relis-les (carte "
                 "« Product Owner »), puis « Relire et approuver », sous sa carte : aucun code n'est écrit avant.")
+    if statut == "A DECIDER":
+        n = len(a_decider(resultat.get("rapport_securite")))
+        return (f"Claude a fait {n} remarque(s) de sécurité qui attendent ton choix. Ouvre « Voir le détail » "
+                "de la carte Sécurité : « Envoyer au Developer » ou « Ignorer » pour chacune, puis « Valider mes "
+                "choix et continuer ». Le run reprend ensuite (corrections, puis Agent E2E et Tests E2E).")
     if statut == "VALIDATION INCOMPLETE" and etapes_non_effectuees(resultat) == ["interface"]:
         return ("Termine, mais les scenarios d'interface n'ont pas ete joues : le navigateur n'est pas installe "
                 "dans l'image AutoDev (seuls les scenarios API ont ete lances). Reconstruis l'image AutoDev, "
@@ -1264,6 +1425,13 @@ def _resume_etape(libelle, resultat) -> str:
             if not r.docker_disponible:
                 return "non effectuée : Docker non joignable"
             return " · ".join(f"{e.nom} {'OK' if e.succes else 'ÉCHEC'}" for e in r.etapes) or "OK"
+        if libelle == "Sécurité":
+            r = resultat["rapport_securite"]
+            essais = resultat.get("tentative_securite", 1)
+            revue = texte_revue(bilan_revue(resultat))
+            return (_resume_controles([c for c in r.controles if "(IA)" not in c.nom])
+                    + (f" · {revue}" if revue else "")
+                    + (f" · corrigé en {essais} essais" if essais > 1 and r.succes else ""))
         if libelle == "Agent E2E":
             plan = resultat["plan_e2e"]
             if not plan.active:
@@ -1615,11 +1783,41 @@ def _blocs_par_etape(resultat) -> list[tuple[str, str, int, str]]:
         blocs.append(("Validation Docker", "Contrôles", len(validation.etapes),
                       f"<table {style_table}><tr><th {style_th}>Contrôle</th><th {style_th}>Résultat</th>"
                       f"<th {style_th}>Détail</th></tr>{lignes}</table>"))
+    securite = resultat.get("rapport_securite")
+    if securite is not None and securite.controles:
+        bilan = bilan_revue(resultat)
+        revue = texte_revue(bilan)
+        # La ligne de la revue dit ou en sont les remarques ; toutes decidees : plus d'avertissement
+        controles_secu = [c.model_copy(update={
+            "detail": re.sub(r"\d+ remarque\(s\) à décider.*$", revue.removeprefix("revue de Claude : "), c.detail),
+            "resultat": "ok" if not bilan["a_decider"] else c.resultat}) if "(IA)" in c.nom and revue else c
+            for c in securite.controles]
+        blocs.append(("Sécurité", "Contrôles", len(controles_secu),
+                      _tableau_controles(controles_secu, style_table, style_th, style_td)))
+        corrigees = getattr(securite, "corrigees_auto", None) or []
+        if corrigees:
+            blocs.append(("Sécurité", "Corrigées automatiquement — confiance forte et contraire à une user story approuvée",
+                          len(corrigees), _cartes_remarques(corrigees)))
+        if getattr(securite, "remarques", None):
+            remarques = decisions_securite.avec_decisions(resultat.get("id_run", ""), securite.remarques)
+            a_decider = sum(1 for r in remarques if not r.decision and not r.auto)
+            titre = ("Remarques de Claude — l'IA peut se tromper : rien n'est corrigé sans ton accord"
+                     + (f" · {a_decider} à décider" if a_decider else " · toutes décidées"))
+            if any(r.decision == "envoyee" and not r.note_decision.startswith("choisie par toi") for r in remarques):
+                # envoi par bouton apres la fin du run : les Tests E2E de ce run ne l'ont pas vu
+                titre += " · après un envoi, relance les Tests E2E"
+            choix = (decisions_securite.lire_choix(resultat.get("id_run", ""))
+                     if statut_du_run(resultat) == "A DECIDER" else None)
+            if choix is not None:
+                titre += f" · {len(choix)} choix fait(s) : valide en haut de « Run en cours »"
+            blocs.append(("Sécurité", titre, len(remarques),
+                          _cartes_remarques(remarques, resultat.get("id_run", ""), choix)))
     bloc_captures = _bloc_captures(resultat)
     if bloc_captures:
         blocs.append(("Tests E2E", *bloc_captures))
     controles = [("QA Backend", resultat.get("rapport_backend")), ("QA Frontend", resultat.get("rapport_frontend")),
-                 ("Validation Docker", resultat.get("rapport_validation_docker"))]
+                 ("Validation Docker", resultat.get("rapport_validation_docker")),
+                 ("Sécurité", resultat.get("rapport_securite"))]
     rapport_e2e = resultat.get("rapport_e2e")
     if rapport_e2e is not None and rapport_e2e.docker_disponible:
         controles.append(("Tests E2E", rapport_e2e))
@@ -1721,11 +1919,11 @@ def vue_run(resultat, avec_chrono=False, partie=None) -> str:
     chrono = chrono_du_run(resultat) if avec_chrono else ""
     en_cours = statut == "EN COURS"
     fond_message = {"EN COURS": "#FFEDD5", "SUCCES": "#DCFCE7", "VALIDATION INCOMPLETE": "#FEF3C7",
-                    "A APPROUVER": "#FFEDD5", "INTERROMPU": "#FFEDD5",
+                    "A APPROUVER": "#FFEDD5", "A DECIDER": "#FFEDD5", "INTERROMPU": "#FFEDD5",
                     "BLOCAGE MACHINE": "#EDE9FE",
                     "ECHECS E2E": "#FEF3C7"}.get(statut, "#FEE2E2")
     couleur_message = {"EN COURS": "#7C2D12", "SUCCES": "#14532D", "VALIDATION INCOMPLETE": "#78350F",
-                       "A APPROUVER": "#7C2D12", "INTERROMPU": "#7C2D12",
+                       "A APPROUVER": "#7C2D12", "A DECIDER": "#7C2D12", "INTERROMPU": "#7C2D12",
                        "BLOCAGE MACHINE": "#4C1D95",
                        "ECHECS E2E": "#78350F"}.get(statut, "#7F1D1D")
     titre_message = {"EN COURS": "En ce moment", "SUCCES": "Resultat"}.get(statut, "A faire")
@@ -1773,8 +1971,7 @@ def choix_de_relance(id_run) -> list[str]:
     etapes = list(ETAPES_REJOUABLES)
     if not id_run or _est_le_run_qui_tourne(id_run):
         return etapes  # un run qui tourne ne s'est pas arrete
-    # Seulement les etapes que ce run a vraiment faites (un run de l'experience ne
-    # refait ni le Product Owner ni l'Architect : il les a repris de son run de depart)
+    # Seulement les etapes que ce run a vraiment faites
     atteintes = etapes_atteintes(id_run)
     if atteintes:
         etapes = [libelle for libelle, noeud in ETAPES_REJOUABLES.items() if noeud in atteintes] or etapes
@@ -1802,7 +1999,7 @@ def libelle_relancer(choix):
 # Echec d'un controle apres toutes les corrections : on repart de l'agent qui
 # produit ce que le controle juge (apres avoir modifie ses regles)
 ETAPE_A_REFAIRE_APRES_ECHEC = {"backend": "Developer", "frontend": "Frontend", "docker": "Dockerization",
-                               "e2e": "Tests E2E"}
+                               "securite": "Sécurité", "e2e": "Tests E2E"}
 
 
 def run_archive(resultat) -> bool:
@@ -1836,9 +2033,12 @@ def relance_pour(id_run, resultat):
     un run, caches si le run est archive). Sorties : liste, bouton."""
     choix = choix_de_relance(id_run)
     premier = _etape_proposee(choix, resultat)
+    if premier not in choix:
+        # sinon Gradio refuse : « Sécurité is not in the list of choices: ['Agent E2E'] »
+        premier = choix[0] if choix else None
     etape = _etape_du_choix(premier)
     occupe = run_en_cours() or bool(resultat and resultat.get("_en_cours"))
-    visible = not run_archive(resultat) and statut_du_run(resultat) != "A APPROUVER"
+    visible = not run_archive(resultat) and statut_du_run(resultat) not in ("A APPROUVER", "A DECIDER")
     return (gr.update(choices=choix, value=premier, visible=visible),
             gr.update(value=f"Relancer à partir de « {etape} »", interactive=not occupe, visible=visible))
 
@@ -1861,6 +2061,11 @@ def panneau_du_run(id_run, resultat) -> str:
     if statut == "EN COURS":
         return _encadre("Run en cours.", "Suivez-le dans l'onglet « Run en cours ».",
                         "#FFF7ED", "#FDBA74", "#7C2D12")
+    if statut == "A DECIDER" and not run_archive(resultat):
+        return _encadre("Remarques de sécurité à décider.",
+                        "Le run s'est arrêté après la Sécurité. Clique sur « Décider et continuer dans Run en "
+                        "cours » : choisis pour chaque remarque (carte Sécurité), puis « Valider mes choix et "
+                        "continuer ».", "#FFF7ED", "#FDBA74", "#7C2D12")
     if statut == "A APPROUVER" and not run_archive(resultat):
         return _encadre("En attente de ton approbation.",
                         "Clique sur « Relire dans Run en cours » : le Product Owner t'y pose ses "
@@ -1959,156 +2164,6 @@ VUE_CHOISIR_UN_RUN = ('<div style="border:1px dashed #D1D5DB;border-radius:12px;
 TEXTE_AUCUN_RUN_CHOISI = "Choisis d'abord un run dans la liste"
 
 
-# --- Onglet « Experience » : le Test Agent est-il utile avant le Developer ? ---
-# Trois runs (tests avant le code, apres, sans Test Agent) reprennent les user stories et
-# l'architecture d'un run deja fait, puis passent dans la file. Voir experience.py.
-
-def departs_possibles() -> list[tuple[str, str]]:
-    """Runs dont on peut reprendre les user stories et l'architecture (pas eux-memes une experience)."""
-    return [(f"{r['titre']} · {r['date']} · {r['statut']}", r["id_run"]) for r in historique_runs(limite=60)
-            if r.get("architecture") and not r.get("experience_de")]
-
-
-def _runs_de_l_experience(id_depart) -> dict:
-    """Pour chaque mode : le run le plus recent de l'experience, ou l'element de la file qui attend."""
-    trouves = {}
-    for run in historique_runs(limite=60):
-        if run.get("experience_de") == id_depart and run.get("ordre_tests") not in trouves:
-            trouves[run["ordre_tests"]] = run
-    for element in FILE.copie():
-        mode = element.besoin.get("ordre_tests")
-        if element.besoin.get("experience_de") != id_depart:
-            continue
-        if element.statut == EN_COURS and run_en_cours():
-            # Le run qui tourne : son id n'est connu qu'apres sa premiere etape
-            run = trouves.get(mode)
-            if run and element.id_run in ("", run["id_run"]) and run.get("statut") == "INTERROMPU":
-                trouves[mode] = dict(run, en_cours=True)
-            elif not run or (element.id_run and element.id_run != run["id_run"]):
-                trouves[mode] = {"en_cours_sans_etat": element.numero}
-        elif element.statut == EN_ATTENTE and mode not in trouves:
-            trouves[mode] = {"en_attente": element.numero}
-    return trouves
-
-
-def _mesures_du_run(run) -> dict:
-    if not run or run.get("en_attente") or run.get("en_cours_sans_etat"):
-        return {}
-    valeurs = etat_du_run(run["id_run"])
-    statut = ("EN COURS" if run.get("en_cours") or (run_en_cours() and _run_actif.id_run == run["id_run"])
-              else run["statut"])
-    return experience.mesures(valeurs, lire_versions(run["id_run"]), statut)
-
-
-def vue_experience(id_depart):
-    """Cartes des trois runs, tableau de comparaison, et les trois cases « defauts trouves a la main »."""
-    if not id_depart:
-        vide = ('<div style="border:1px dashed #D1D5DB;border-radius:12px;padding:20px;color:#6B7280">'
-                "Choisis un run de départ : un run qui a fini son Architect.</div>")
-        return (vide, *[gr.update(value=None, interactive=False)] * 3)
-    runs = _runs_de_l_experience(id_depart)
-    mesures = {mode: _mesures_du_run(runs.get(mode)) for mode in experience.MODES}
-    defauts = experience.lire_defauts()
-    cartes = ""
-    for mode, nom in experience.MODES.items():
-        run = runs.get(mode)
-        if run is None:
-            etat, couleur = "pas encore lancé", "#6B7280"
-        elif run.get("en_attente"):
-            etat, couleur = f"dans la file (n° {run['en_attente']})", "#C2410C"
-        elif run.get("en_cours_sans_etat"):
-            etat, couleur = "EN COURS · première étape", "#C2410C"
-        else:
-            m = mesures[mode]
-            etat = f"{m['statut']} · {m['duree']}"
-            couleur = COULEURS_STATUT.get(m["statut"], ("", "#374151"))[1]
-        cartes += (f'<div style="flex:1 1 220px;background:#FFFFFF;border:1px solid #E5E7EB;border-radius:10px;'
-                   f'padding:10px 12px"><b>{_e(nom)}</b><div style="font-size:13px;color:#4B5563">'
-                   f'{_e(experience.EXPLICATIONS[mode])}</div><div style="margin-top:6px;font-size:13px;'
-                   f'font-weight:600;color:{couleur}">{_e(etat)}</div></div>')
-    html_vue = f'<div style="display:flex;flex-wrap:wrap;gap:10px">{cartes}</div>'
-    if any(mesures.values()):
-        style = 'style="padding:8px 10px;border-bottom:1px solid #EEEEE8;text-align:left;vertical-align:top"'
-        lignes = ""
-        for cle, nom, aide in experience.LIGNES:
-            cellules = ""
-            for mode in experience.MODES:
-                if not mesures[mode]:
-                    valeur = ""
-                elif cle == "defauts":
-                    valeur = defauts.get(runs[mode]["id_run"], "à remplir")
-                else:
-                    valeur = mesures[mode][cle]
-                cellules += f"<td {style}>{_e(valeur)}</td>"
-            aide_html = f'<div style="font-size:12px;color:#6B7280;font-weight:400">{_e(aide)}</div>' if aide else ""
-            lignes += f'<tr><th scope="row" {style}><span style="font-weight:500">{_e(nom)}</span>{aide_html}</th>{cellules}</tr>'
-        entetes = "".join(f'<th scope="col" {style}>{_e(nom)}</th>' for nom in experience.MODES.values())
-        html_vue += (f'<div style="overflow-x:auto;margin-top:12px"><table style="width:100%;border-collapse:collapse;'
-                     f'background:#FFFFFF;font-size:14px"><thead><tr style="background:#F6F6F3">'
-                     f'<th scope="col" {style}>Mesure</th>{entetes}</tr></thead><tbody>{lignes}</tbody></table></div>')
-    html_vue += ('<p style="margin:12px 0 0;padding:10px 12px;background:#FEF3C7;border-radius:8px;color:#78350F;'
-                 'font-size:14px">⚠ Un run par mode donne une <b>indication</b>, pas une preuve : l\'IA ne répond '
-                 "jamais deux fois pareil. Pour conclure, relancer l'expérience 2 ou 3 fois et regarder si "
-                 "l'écart se répète. Le coût n'est pas mesuré directement : les appels à l'IA en donnent une "
-                 "estimation.</p>")
-    cases = []
-    for mode in experience.MODES:
-        run = runs.get(mode)
-        fini = bool(run and not run.get("en_attente") and not run.get("en_cours_sans_etat")
-                    and not run.get("en_cours"))
-        cases.append(gr.update(value=defauts.get(run["id_run"]) if fini else None, interactive=fini))
-    return (html_vue, *cases)
-
-
-def rafraichir_experience(id_depart):
-    choix = departs_possibles()
-    ids = [valeur for _, valeur in choix]
-    if id_depart not in ids:
-        id_depart = ids[0] if ids else None
-    return (gr.update(choices=choix, value=id_depart), "", *vue_experience(id_depart))
-
-
-def lancer_l_experience(id_depart, modes=None):
-    modes = list(experience.MODES) if modes is None else [m for m in experience.MODES if m in modes]
-    if not modes:
-        return alerte_depuis_texte("⚠️ Coche au moins un run à lancer (A, B ou C)."), *vue_experience(id_depart)
-    if not id_depart:
-        return alerte_depuis_texte("⚠️ Choisis d'abord un run de départ."), *vue_experience(id_depart)
-    runs = _runs_de_l_experience(id_depart)
-    if any(r.get("en_attente") or r.get("en_cours") or r.get("en_cours_sans_etat")
-           or (run_en_cours() and _run_actif.id_run == r.get("id_run"))
-           for mode, r in runs.items() if mode in modes):
-        return (alerte_depuis_texte("⚠️ Cette expérience est déjà dans la file : attends qu'elle se termine."),
-                *vue_experience(id_depart))
-    besoin = etat_du_run(id_depart).get("besoin")
-    if besoin is None:
-        return alerte_depuis_texte("⚠️ Ce run n'a pas de demande à reprendre."), *vue_experience(id_depart)
-    ajoutes = []
-    for besoin_mode in experience.besoins_de_l_experience(besoin, id_depart, modes):
-        try:
-            ajoutes.append(FILE.ajouter(besoin_mode))
-        except ProjetDejaDansLaFile as e:
-            return alerte_depuis_texte(f"⚠️ {e}"), *vue_experience(id_depart)
-    message = (f"✔ Expérience ajoutée à la file : {len(ajoutes)} run(s) (n° "
-               f"{', '.join(str(e.numero) for e in ajoutes)}). Ils passent l'un après l'autre ; "
-               "suis-les dans « Run en cours ».")
-    if FILE.en_pause:
-        message += " La file est en pause : voir « Run en cours »."
-    return (f'<div style="border:1px solid #A7F3D0;background:#ECFDF5;color:#065F46;border-radius:10px;'
-            f'padding:10px 14px;font-size:14px">{_e(message)}</div>'), *vue_experience(id_depart)
-
-
-def enregistrer_les_defauts(id_depart, defauts_a, defauts_b, defauts_c):
-    runs = _runs_de_l_experience(id_depart) if id_depart else {}
-    par_run = {}
-    for mode, nombre in zip(experience.MODES, (defauts_a, defauts_b, defauts_c)):
-        run = runs.get(mode)
-        if run and run.get("id_run") and not run.get("en_cours"):
-            par_run[run["id_run"]] = None if nombre is None else max(0, int(nombre))
-    experience.enregistrer_defauts(par_run)
-    return vue_experience(id_depart)[0]
-
-
 def charger_page():
     """Ouverture de la page : l'historique. Aucun run n'est choisi : son
     resultat s'affiche quand on clique sur sa ligne.
@@ -2147,12 +2202,12 @@ def _etat_pour_le_suivi(resultat):
         # l'affichage repartirait du Product Owner.
         base = etat_du_run(id_actif) or None
     elif id_actif:
-        # Run lance par la file (reprise apres une pause, experience) : son etat sauvegarde
+        # Run lance par la file (reprise apres une pause) : son etat sauvegarde
         base = etat_du_run(id_actif) or None
     if base:
         # Relance : on garde les etapes d'avant, et on efface de l'affichage
         # l'etape relancee et les suivantes (leur ancien resultat n'est plus valable).
-        etat = dict(base, id_run=id_actif, _en_cours="demarrage")
+        etat = dict(base, id_run=id_actif, _en_cours="demarrage", _depart=depart)
         for cle in ("erreur", "etape", "succes", "demande_a_preciser"):
             etat.pop(cle, None)
         noeuds = [noeud for noeud, _, _ in ETAPES_BARRE]
@@ -2160,13 +2215,6 @@ def _etat_pour_le_suivi(resultat):
             for _, _, cle in ETAPES_BARRE[noeuds.index(depart):]:
                 etat.pop(cle, None)
         return etat
-    # Experience lancee par la file, avant sa premiere etape : elle reprend les user
-    # stories et l'architecture de son run de depart (pas « Product Owner en cours »)
-    element = next((e for e in FILE.copie() if e.statut == EN_COURS), None)
-    if element and element.besoin.get("experience_de"):
-        depart_exp = etat_du_run(element.besoin["experience_de"])
-        return {"id_run": id_actif, "_en_cours": "demarrage", "besoin": BesoinUtilisateur(**element.besoin),
-                "user_stories": depart_exp.get("user_stories"), "architecture": depart_exp.get("architecture")}
     return {"id_run": id_actif, "_en_cours": "demarrage"}
 
 
@@ -2463,10 +2511,18 @@ def _en_attente(resultat) -> bool:
 
 
 def approbation_pour(texte_id):
-    """« Runs existants » : bouton « Relire dans Run en cours », seulement pour un run qui
-    attend la relecture de ses user stories (et dont output/ est toujours le sien)."""
+    """« Runs existants » : bouton pour ouvrir le run dans « Run en cours », seulement pour un
+    run qui attend une decision humaine (et dont output/ est toujours le sien) : relecture des
+    user stories, ou remarques de securite a decider (« Valider mes choix » y est)."""
     id_run = (texte_id or "").strip()
-    return gr.update(visible=_en_attente(etat_du_run(id_run) if id_run else {}) and not run_en_cours())
+    etat = etat_du_run(id_run) if id_run else {}
+    if run_en_cours() or not etat or run_archive(etat):
+        return gr.update(visible=False)
+    if _en_attente(etat):
+        return gr.update(visible=True, value="Relire dans « Run en cours »")
+    if statut_du_run(etat) == "A DECIDER":
+        return gr.update(visible=True, value="Décider et continuer dans « Run en cours »")
+    return gr.update(visible=False)
 
 
 def ouvrir_relecture(id_run):
@@ -2733,7 +2789,7 @@ def vider_la_file():
 def rafraichir_file():
     """Toutes les 5 s : la barre « File d'attente » (titre, contenu, boutons). Un projet
     « a approuver » deja approuve depuis « Run en cours » n'y reste pas affiche comme tel."""
-    FILE.approbations_faites(en_attente_d_approbation)
+    FILE.approbations_faites(lambda id_run: en_attente_d_approbation(id_run) or en_attente_de_decision(id_run))
     return controles_file()
 
 
@@ -2747,13 +2803,93 @@ def suivre_approbation(resultat):
     candidats += [e.id_run for e in reversed(FILE.copie()) if e.statut == A_APPROUVER and e.id_run]
     for id_run in candidats:
         etat = etat_du_run(id_run)
-        if _en_attente(etat):
+        if _en_attente(etat) or (statut_du_run(etat) == "A DECIDER" and not run_archive(etat)):
             return dict(etat, id_run=id_run)
     if resultat and resultat.get("id_run"):
         etat = etat_du_run(resultat["id_run"])
         if etat:
             return dict(etat, id_run=resultat["id_run"])
     return gr.update()
+
+
+def decision_pour(resultat):
+    """« Run en cours » : la ligne « Valider mes choix et continuer », pendant la pause « a decider »."""
+    en_pause = bool(resultat) and statut_du_run(resultat) == "A DECIDER" and not run_archive(resultat)
+    if not en_pause or run_en_cours():
+        return gr.update(visible=False), ""
+    remarques = a_decider(resultat.get("rapport_securite"))
+    choix = decisions_securite.lire_choix(resultat.get("id_run", ""))
+    envoi = sum(1 for c in choix.values() if c["decision"] == "envoyee")
+    ignore = sum(1 for c in choix.values() if c["decision"] == "ignoree")
+    reste = max(0, len(remarques) - envoi - ignore)
+    texte = (f"**Sécurité : {len(remarques)} remarque(s) à décider.** {envoi} à envoyer · {ignore} à ignorer · "
+             f"{reste} sans choix (gardée dans le rapport, non corrigée). Choisis sur chaque carte "
+             "(« Voir le détail » de la carte Sécurité), puis valide.")
+    return gr.update(visible=True), texte
+
+
+def valider_decision_securite(resultat, sections_choisies, tout_ignorer=False):
+    """« Valider mes choix et continuer » (ou « Tout ignorer et continuer ») : tes choix vont
+    au run, qui reprend : corrections choisies, nouvelle verification, puis Agent E2E."""
+    id_run = (resultat or {}).get("id_run", "")
+    choix = decisions_securite.lire_choix(id_run)
+    if tout_ignorer:
+        choix = {r.id: {"decision": "ignoree", "note": "tout ignoré pendant la pause"}
+                 for r in a_decider((resultat or {}).get("rapport_securite"))}
+    try:
+        preparer_decision_securite(id_run, choix)
+    except RepriseImpossible as e:
+        yield f"⚠️ Décision impossible : {e}", gr.update(), gr.update(), *_boutons(True), id_run
+        return
+    decisions_securite.effacer_choix(id_run)
+    _DEPART_DU_RUN[id_run] = "generation_e2e"
+    yield from reprendre_pipeline(id_run, sections_choisies)
+
+
+def action_remarque(valeur, resultat, id_choisi):
+    """Bouton d'une remarque de securite de Claude. valeur : "envoyee|run|R1|" ou
+    "ignoree|run|R1|raison". Sorties : le run suivi (Run en cours) et le run choisi
+    (Runs existants), redessines s'il s'agit de ce run."""
+    morceaux = (valeur or "").split("|", 3)
+    if len(morceaux) < 3:
+        return gr.update(), gr.update()
+    decision, id_run, id_remarque = morceaux[:3]
+    note = morceaux[3] if len(morceaux) > 3 else ""
+    if decision in ("envoyee", "ignoree") and en_attente_de_decision(id_run):
+        # Pause « a decider » : un bouton reste d'un affichage d'avant la pause compte aussi
+        # comme un choix (rien n'est corrige tout de suite, et le choix n'est pas perdu)
+        decision = f"choix_{decision}"
+        gr.Info(f"Choix noté pour {id_remarque}. Valide en haut de « Run en cours » quand tu as fini.")
+    if decision.startswith("choix_"):
+        # Pause « a decider » : on note seulement le choix ; rien n'est corrige avant la validation
+        if not en_attente_de_decision(id_run):
+            gr.Warning("Ce run n'attend plus de décision.")
+            return gr.update(), gr.update()
+        decisions_securite.choisir(id_run, id_remarque, decision.removeprefix("choix_"), note)
+        suivi = (dict(resultat, _redessine=time.time())  # valeur differente : Gradio redessine la page
+             if resultat and resultat.get("id_run") == id_run else gr.update())
+        choisi = vue_run(etat_du_run(id_run)) if (id_choisi or "").strip() == id_run else gr.update()
+        return suivi, choisi
+    if run_en_cours():
+        gr.Warning("Un run tourne : attends sa fin avant de décider (il utilise le dossier output/).")
+        return gr.update(), gr.update()
+    etat = etat_du_run(id_run)
+    if not etat:
+        gr.Warning("Run introuvable.")
+        return gr.update(), gr.update()
+    if decision == "envoyee" and run_archive(etat):
+        gr.Warning("Les fichiers de ce run ont été archivés par un run plus récent : rien n'est corrigé.")
+        return gr.update(), gr.update()
+    try:
+        message = decisions_securite.decider(etat, id_remarque, decision, note)
+    except Exception as e:  # la correction par Claude peut echouer (limite, reseau)
+        gr.Warning(f"La correction a échoué : {str(e)[:300]}")
+        return gr.update(), gr.update()
+    gr.Info(message)
+    suivi = (dict(resultat, _redessine=time.time())  # valeur differente : Gradio redessine la page
+             if resultat and resultat.get("id_run") == id_run else gr.update())
+    choisi = vue_run(etat_du_run(id_run)) if (id_choisi or "").strip() == id_run else gr.update()
+    return suivi, choisi
 
 
 def action_file(valeur):
@@ -2795,6 +2931,10 @@ def controle_arret(resultat, choix=None, choix_affiches=None, valeur_voulue=None
     if arret_demande(run.id_run):
         cible = arret_cible(run.id_run)
         valeur = _libelle_barre(cible) if cible else (choix_possibles[0] if choix_possibles else None)
+        if valeur and valeur not in choix_possibles:
+            # L'etape d'arret vient de finir (le run s'arrete) : elle reste affichee, sinon
+            # Gradio refuse une valeur absente de la liste (« not in the list of choices »)
+            choix_possibles = [valeur, *choix_possibles]
         bouton = gr.update(value="✕ Annuler l'arrêt", variant="secondary")
     else:
         voulue = valeur_voulue or choix
@@ -2863,7 +3003,8 @@ def reprise_pour(resultat):
     bouton, confirmation."""
     cache = gr.update(visible=False)
     id_run = (resultat or {}).get("id_run")
-    if run_en_cours() or not id_run or resultat.get("_en_cours") or _en_attente(resultat) or run_archive(resultat):
+    if (run_en_cours() or not id_run or resultat.get("_en_cours") or _en_attente(resultat) or run_archive(resultat)
+            or statut_du_run(resultat) == "A DECIDER"):
         return cache, gr.update(), cache
     choix = choix_de_relance(id_run)
     if not choix or not choix[0].startswith(REPRISE):
@@ -2911,7 +3052,7 @@ def annonce_relance(id_run, choix) -> str:
     if not id_run or not choix or _est_le_run_qui_tourne(id_run):
         return ""
     resultat = etat_du_run(id_run)
-    if not resultat or run_archive(resultat) or statut_du_run(resultat) == "A APPROUVER":
+    if not resultat or run_archive(resultat) or statut_du_run(resultat) in ("A APPROUVER", "A DECIDER"):
         return ""
     if choix.startswith(REPRISE):
         titre, lignes, puces = "Reprise : rien n'est refait.", [
@@ -2984,6 +3125,48 @@ def versions_pour(texte_id):
     choix = [_libelle_version(v) for v in versions]
     return (gr.update(visible=visible), gr.update(choices=choix, value=choix[0] if choix else None),
             gr.update(visible=False), "")
+
+
+def _version_choisie(texte_id, choix):
+    numero = re.match(r"n° (\d+)", choix or "")
+    versions = versions_du_code((texte_id or "").strip()) if numero else []
+    return next((v for v in versions if v["n"] == int(numero.group(1))), None), versions
+
+
+def changements_version(texte_id, choix):
+    """« Voir ce qui a changé » : le git diff entre la version choisie et la précédente."""
+    id_run = (texte_id or "").strip()
+    version, versions = _version_choisie(id_run, choix)
+    if not version:
+        return ""
+    if not version.get("git"):
+        return _encadre("Pas d'historique git pour cette version.",
+                        "Elle date d'avant l'ajout de git, ou git n'est pas installé dans l'image AutoDev.",
+                        "#F9FAFB", "#E5E7EB", "#374151")
+    avant = next((v.get("git") for v in versions if v["n"] < version["n"] and v.get("git")), None)
+    texte = historique_git.changements(id_run, version["git"], avant)
+    if not texte.strip():
+        return _encadre("Aucun changement.", "Cette étape n'a modifié aucun fichier.", "#F9FAFB", "#E5E7EB", "#374151")
+    lignes = []
+    for ligne in texte.splitlines():
+        style = ("background:#F0FDF4;color:#15603A" if ligne.startswith("+") and not ligne.startswith("+++")
+                 else "background:#FEF2F2;color:#991B1B" if ligne.startswith("-") and not ligne.startswith("---")
+                 else "color:#6B7280;font-weight:600" if ligne.startswith(("diff --git", "@@")) else "")
+        lignes.append(f'<div style="{style}">{_e(ligne) or "&nbsp;"}</div>')
+    return ('<div style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.45;'
+            'border:1px solid #E5E7EB;border-radius:8px;padding:8px 10px;max-height:520px;overflow:auto;'
+            f'white-space:pre-wrap;background:#FFFFFF">{"".join(lignes)}</div>')
+
+
+def archive_historique(texte_id):
+    """« Télécharger avec l'historique git » : un zip du code avec son dossier .git."""
+    id_run = (texte_id or "").strip()
+    chemin = historique_git.archive(id_run, tempfile.mkdtemp()) if id_run else None
+    if not chemin:
+        return gr.update(visible=False), _encadre(
+            "Pas d'historique git pour ce run.", "Seuls les runs lancés après l'ajout de git en ont un.",
+            "#F9FAFB", "#E5E7EB", "#374151")
+    return gr.update(value=chemin, visible=True), ""
 
 
 def preparer_restauration(choix):
@@ -3169,11 +3352,21 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                 bouton_arreter = gr.Button("⏸ Programmer l'arrêt", variant="stop", scale=1)
             choix_arret_affiches = gr.State(None)
             point_arret = gr.Textbox(elem_id="point-arret", show_label=False, container=False)
+            # Boutons des remarques de securite : HORS de la barre « File d'attente » (repliee, ses
+            # composants ne sont pas dans la page et le clic etait perdu)
+            action_remarque_cachee = gr.Textbox(elem_id="action-remarque", show_label=False, container=False)
+            bouton_action_remarque = gr.Button("action remarque", elem_id="bouton-action-remarque")
             bouton_point_arret = gr.Button("point d'arret", elem_id="bouton-point-arret")
             # Run arrete : le reprendre ici, sans passer par « Runs existants »
             with gr.Row(visible=False, elem_classes="carte") as ligne_reprise:
                 gr.Markdown("**Run arrêté.** Reprendre ne refait rien : il continue à l'étape indiquée.")
                 bouton_reprendre_run = gr.Button("▶ Reprendre", variant="primary")
+            # Pause « a decider » (remarques de securite de Claude) : valider ici
+            with gr.Row(visible=False, elem_classes="carte") as ligne_decision:
+                texte_decision = gr.Markdown()
+                bouton_valider_decision = gr.Button("Valider mes choix et continuer", variant="primary", scale=0,
+                                                    min_width=260)
+                bouton_tout_ignorer = gr.Button("Tout ignorer et continuer", scale=0, min_width=220)
             with gr.Row(visible=False) as ligne_confirmer_reprise:
                 bouton_confirmer_reprise = gr.Button("▶ Confirmer la reprise", variant="primary")
                 bouton_annuler_reprise = gr.Button("Annuler")
@@ -3275,7 +3468,13 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                         gr.Markdown("Une version de output/ est enregistrée après chaque étape. Restaurer remet "
                                     "seulement les fichiers ; aucun agent n'est relancé.")
                         liste_versions = gr.Dropdown(choices=[], label="Version (la plus récente en premier)")
-                        bouton_restaurer = gr.Button("Restaurer cette version", size="sm")
+                        with gr.Row():
+                            bouton_restaurer = gr.Button("Restaurer cette version", size="sm")
+                            bouton_changements = gr.Button("Voir ce qui a changé (git)", size="sm")
+                            bouton_preparer_git = gr.Button("Télécharger avec l'historique git", size="sm")
+                        telecharger_git = gr.DownloadButton("⬇ Zip du code avec son historique git", visible=False,
+                                                            size="sm")
+                        vue_changements = gr.HTML()
                         with gr.Column(visible=False) as confirmation_restauration:
                             texte_restauration = gr.Markdown()
                             with gr.Row():
@@ -3302,31 +3501,6 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                 label="Captures et vidéos E2E : clique pour agrandir, flèches pour passer à la suivante",
                 columns=4, height="auto", object_fit="contain", visible=False,
             )
-
-        with gr.Tab("Expérience", id="experience") as onglet_experience:
-            gr.Markdown("### Le Test Agent est-il utile avant le Developer ?\n"
-                        "Trois runs repartent des **mêmes user stories et de la même architecture** que le run "
-                        "choisi : seul l'ordre des tests change. Ils passent l'un après l'autre dans la file "
-                        "d'attente (compte environ 3 fois la durée du run de départ).")
-            with gr.Column(elem_classes="carte"):
-                with gr.Row(equal_height=True):
-                    liste_depart = gr.Dropdown(choices=[], label="Run de départ (un run qui a fini son Architect)",
-                                               scale=4)
-                    bouton_lancer_experience = gr.Button("Lancer l'expérience (runs cochés)",
-                                                         variant="primary", scale=2)
-                modes_experience = gr.CheckboxGroup(
-                    choices=[(nom, mode) for mode, nom in experience.MODES.items()],
-                    value=list(experience.MODES), label="Runs à lancer (un run déjà fait est remplacé dans le tableau "
-                                                        "par le nouveau)")
-                message_experience = gr.HTML()
-                vue_de_l_experience = gr.HTML()
-            with gr.Column(elem_classes="carte"):
-                gr.Markdown("**Défauts trouvés à la main** : rejoue la grille du scénario de démo sur "
-                            "l'application de chaque run, puis note le nombre de défauts.")
-                with gr.Row():
-                    defauts_experience = [gr.Number(label=nom, precision=0, minimum=0, interactive=False)
-                                          for nom in experience.MODES.values()]
-                bouton_defauts = gr.Button("Enregistrer les défauts", size="sm")
 
     # Composants caches, utilises par les fonctions du pipeline
     liens = gr.HTML(visible=False)  # les liens sont affiches sous le run choisi
@@ -3413,14 +3587,6 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     minuteur.tick(fn=rafraichir_file, outputs=sorties_file)
     minuteur.tick(fn=suivre_approbation, inputs=resultat_state, outputs=resultat_state)
 
-    sorties_experience = [vue_de_l_experience, *defauts_experience]
-    onglet_experience.select(fn=rafraichir_experience, inputs=liste_depart,
-                             outputs=[liste_depart, message_experience, *sorties_experience])
-    liste_depart.input(fn=vue_experience, inputs=liste_depart, outputs=sorties_experience)
-    bouton_lancer_experience.click(fn=lancer_l_experience, inputs=[liste_depart, modes_experience],
-                                   outputs=[message_experience, *sorties_experience])
-    bouton_defauts.click(fn=enregistrer_les_defauts, inputs=[liste_depart, *defauts_experience],
-                         outputs=vue_de_l_experience)
     # File d'attente
     bouton_ajouter_file.click(
         fn=preparer_ajout_file, inputs=[*champs_formulaire, scenario_rempli], outputs=sorties_analyse,
@@ -3433,6 +3599,10 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                                  outputs=[*sorties_file, ligne_confirmer_vider])
     bouton_action_file.click(fn=action_file, inputs=action_file_cachee,
                              js="(valeur) => window.__autodevActionFile || ''", outputs=sorties_file)
+    bouton_action_remarque.click(fn=lambda v: v, inputs=action_remarque_cachee, outputs=action_remarque_cachee,
+                                 js="(valeur) => window.__autodevActionRemarque || ''"
+                                 ).then(fn=action_remarque, inputs=[action_remarque_cachee, resultat_state, id_run],
+                                        outputs=[resultat_state, vue_choisie])
     # Onglet « Runs existants »
     table_runs.select(
         fn=choisir_run, inputs=[ids_runs],
@@ -3463,6 +3633,9 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
     bouton_restaurer.click(fn=preparer_restauration, inputs=liste_versions,
                            outputs=[confirmation_restauration, texte_restauration])
     liste_versions.change(fn=desarmer_relance, outputs=confirmation_restauration)
+    liste_versions.change(fn=lambda: "", outputs=vue_changements)
+    bouton_changements.click(fn=changements_version, inputs=[id_affiche, liste_versions], outputs=vue_changements)
+    bouton_preparer_git.click(fn=archive_historique, inputs=id_affiche, outputs=[telecharger_git, vue_changements])
     bouton_annuler_restauration.click(fn=desarmer_relance, outputs=confirmation_restauration)
     bouton_confirmer_restauration.click(fn=confirmer_restauration, inputs=[id_affiche, liste_versions],
                                         outputs=[liste_versions, confirmation_restauration, message_versions])
@@ -3491,6 +3664,11 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
                                   decisions_us],
                           outputs=[decisions_us, liste_revue, resume_revue, message_ajout, ajout_titre,
                                    ajout_description, ajout_criteres])
+    resultat_state.change(fn=decision_pour, inputs=resultat_state, outputs=[ligne_decision, texte_decision])
+    bouton_valider_decision.click(fn=valider_decision_securite, inputs=[resultat_state, sections_choisies],
+                                  outputs=sorties_run, concurrency_limit=None)
+    bouton_tout_ignorer.click(fn=functools.partial(valider_decision_securite, tout_ignorer=True),
+                              inputs=[resultat_state, sections_choisies], outputs=sorties_run, concurrency_limit=None)
     bouton_valider_reponses.click(fn=valider_reponses,
                                   inputs=[resultat_state, sections_choisies, decisions_us, *choix_questions],
                                   outputs=sorties_run, concurrency_limit=None)

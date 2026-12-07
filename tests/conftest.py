@@ -14,16 +14,19 @@ os.environ.setdefault("LOG_FICHIER", "")
 os.environ.setdefault("FILE_ATTENTE_JSON", "")
 # Pas d'analyse de la demande par Claude dans les tests (tests/test_analyse_demande.py l'active)
 os.environ.setdefault("ANALYSE_DEMANDE", "0")
+# Pas d'historique git dans les tests (plus rapide) : tests/test_historique_git.py l'active
+os.environ.setdefault("HISTORIQUE_GIT", "0")
+# Pas de revue de securite par Claude dans les tests : tests/test_revue_securite.py l'active
+os.environ.setdefault("REVUE_SECURITE_IA", "0")
 from tests import sorties  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
 def _environnement_des_tests(monkeypatch):
-    """Les tests ne dependent pas du .env de la machine : le conteneur AutoDev le charge
-    (ex : PO_MOTEUR=claude faisait appeler le vrai Claude au lieu du faux Ollama).
+    """Les tests ne dependent pas du .env de la machine : le conteneur AutoDev le charge.
     Un test qui veut une autre valeur la change lui-meme (monkeypatch.setenv)."""
-    monkeypatch.setenv("PO_MOTEUR", "ollama")
     monkeypatch.setenv("ANALYSE_DEMANDE", "0")
+    monkeypatch.setenv("REVUE_SECURITE_IA", "0")
 
 SORTIES_PAR_DEFAUT = {
     "generer_user_stories": sorties.USER_STORIES,
@@ -34,13 +37,13 @@ SORTIES_PAR_DEFAUT = {
     "generer_code": sorties.SORTIE_DEV,
     "appliquer_corrections": sorties.SORTIE_DEV,
     "lancer_tests": sorties.QA_OK,
-    "verifier_demarrage": sorties.QA_DEMARRAGE,
     "generer_frontend": sorties.SORTIE_FRONTEND,
     "appliquer_corrections_frontend": sorties.SORTIE_FRONTEND,
     "lancer_tests_frontend": sorties.FE_OK,
     "generer_dockerisation": sorties.SORTIE_DOCKER,
     "appliquer_corrections_dockerisation": sorties.SORTIE_DOCKER,
     "valider_dockerisation": sorties.DOCKER_OK,
+    "controler_securite": sorties.SECU_OK,
     "generer_tests_e2e": sorties.PLAN_E2E,
     "executer_tests_e2e": sorties.E2E_OK,
     "corriger_scenarios_e2e": None,

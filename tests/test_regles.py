@@ -82,3 +82,12 @@ def test_product_owner_et_agent_e2e_recoivent_leurs_regles():
         from tests.sorties import BESOIN
         product_owner.generer_user_stories(BESOIN)
     assert "regles/product_owner.md" in demander.call_args.args[0]
+
+
+def test_standards_genielab_partie_1_dans_les_regles():
+    """Standards GENIELab, partie 1 : les agents qui ecrivent du code recoivent la limite de 500 lignes."""
+    for agent in ("developer", "frontend", "test_agent"):
+        texte = regles_de(agent)
+        assert "standards de programmation GENIELab, partie 1" in texte, agent
+        assert "500 lignes au plus" in texte, agent
+    assert "Pas de valeur magique" in regles_de("developer")

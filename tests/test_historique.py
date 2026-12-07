@@ -229,6 +229,7 @@ def test_relance_affichee_depuis_l_etat_sauvegarde(monkeypatch):
     monkeypatch.setattr(app, "etat_du_run", lambda id_run: dict(sauvegarde))
     etats = {libelle: etat for libelle, etat, _ in app.etats_des_etapes(app._etat_pour_le_suivi(None))}
     assert etats["Product Owner"] == "ok" and etats["Validation Docker"] == "ok"
+    assert etats["Sécurité"] == "attente"  # run d'avant l'Agent Securite
     assert etats["Agent E2E"] == "en_cours"
 
 

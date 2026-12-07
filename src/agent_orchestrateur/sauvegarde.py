@@ -1,6 +1,6 @@
 """Sauvegarde de l'etat du pipeline (checkpointing LangGraph) apres chaque noeud,
 dans une base SQLite. Permet de reprendre un run apres un plantage (credit
-Claude epuise, Ollama arrete, application fermee...) sans refaire les etapes
+Claude epuise, application fermee...) sans refaire les etapes
 deja reussies — et donc sans repayer les appels Claude correspondants.
 
 Emplacement de la base : variable d'environnement CHECKPOINT_DB

@@ -5,6 +5,7 @@ from src.common.schemas import (
     BesoinUtilisateur, SortiePO, UserStory, SortieArchitecte, SortieDev, RapportQA,
     SortieFrontend, RapportQAFrontend, SortieDockerization, RapportValidationDocker,
     SortieTestAgent, CasDeTest, SortieAgentE2E, ScenarioE2E, RapportE2E, EchecE2E,
+    RapportSecurite, ControleQA,
 )
 
 BESOIN = BesoinUtilisateur(titre_projet="Todo App", description="y", utilisateurs_cibles="z", fonctionnalites_cles=["a"])
@@ -29,11 +30,14 @@ SORTIE_FRONTEND = SortieFrontend(fichiers_generes=["index.html"], resume_techniq
 SORTIE_DOCKER = SortieDockerization(fichiers_generes=["Dockerfile"], resume_technique="docker genere")
 
 QA_OK = RapportQA(tests_passes=5, tests_echoues=0, couverture_pct=90, succes=True)
-QA_DEMARRAGE = RapportQA(tests_passes=0, tests_echoues=0, couverture_pct=0, succes=True)
 QA_KO = RapportQA(tests_passes=2, tests_echoues=3, couverture_pct=40, succes=False, erreurs=["e1"])
 FE_OK = RapportQAFrontend(fichiers_verifies=["index.html"], succes=True)
 FE_KO = RapportQAFrontend(fichiers_verifies=["index.html"], succes=False, erreurs=["erreur JS"])
 DOCKER_OK = RapportValidationDocker(docker_disponible=True, succes=True)
+SECU_OK = RapportSecurite(succes=True, controles=[ControleQA(nom="Secrets dans tout le projet", resultat="ok")])
+SECU_KO = RapportSecurite(succes=False, erreurs=["Secret ecrit dans le code : app/config.py ligne 3"],
+                          controles=[ControleQA(nom="Secrets dans tout le projet", resultat="echec", si_echec="Developer")],
+                          corrections={"Developer": ["Secret ecrit dans le code : app/config.py ligne 3"]})
 DOCKER_KO = RapportValidationDocker(docker_disponible=True, succes=False, erreurs=["build : erreur"])
 PLAN_E2E = SortieAgentE2E(scenarios=[
     ScenarioE2E(id="E01", user_story="US1", description="Creer une tache par l'API"),

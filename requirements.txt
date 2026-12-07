@@ -10,6 +10,7 @@ pytest-cov
 pytest-json-report
 ruff
 bandit
+pip-audit
 httpx
 playwright
 pytest-playwright

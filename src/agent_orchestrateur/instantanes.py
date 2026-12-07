@@ -85,6 +85,9 @@ def enregistrer(dossier: str, id_run: str, etape: str, checkpoint: str | None = 
         "supprimes": len(precedents.keys() - fichiers.keys()),
         "fichiers": fichiers,
     }
+    # git a cote : un commit du meme etat, pour voir ce qui a change (jamais bloquant)
+    from src.agent_orchestrateur import historique_git
+    version["git"] = historique_git.commit(dossier, id_run, f"n° {version['n']} · {version['libelle']} · {resume(version)}")
     versions.append(version)
     DOSSIER_INSTANTANES.mkdir(parents=True, exist_ok=True)
     temporaire = _fichier_index(id_run).with_suffix(".tmp")

@@ -144,3 +144,16 @@ def test_arret_avant_une_correction_marque_le_controle():
         {"succes": True, "_interrompu": "correction_frontend", "id_run": "x"})}
     assert etats["QA Frontend"] == ("attention", "arrêt ici")
     assert etats["Dockerization"][1] != "arrêt ici"
+
+
+def test_liste_d_arret_quand_l_etape_choisie_vient_de_finir(agents, monkeypatch):
+    """Arret programme apres l'Agent E2E, qui vient de finir : la liste garde « Agent E2E »
+    (sinon Gradio affiche « Agent E2E is not in the list of choices: [] »)."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(app, "_run_actif", SimpleNamespace(id_run="r-arret", termine=False, debut=0, debut_etape=0))
+    monkeypatch.setattr(app, "run_en_cours", lambda: True)
+    monkeypatch.setattr(app, "_etapes_ou_arreter", lambda resultat: [])
+    demander_arret("r-arret", apres="generation_e2e")
+    _, liste, bouton, choix = app.controle_arret({"id_run": "r-arret"})
+    assert liste["value"] == "Agent E2E" and liste["choices"] == ["Agent E2E"] == choix
+    orchestrateur.annuler_arret("r-arret")

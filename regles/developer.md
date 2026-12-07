@@ -56,3 +56,25 @@
   Pourquoi : une correction doit rester petite et facile à relire.
   Origine : standards de programmation GENIELab, partie 1.
   Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+## Standards GENIELab : architecture et contrats
+
+- **Un domaine n'importe d'un autre domaine que son service.py ou son schemas.py, jamais son models.py ni un autre fichier interne.**
+  Pourquoi : le domaine appelé peut changer son intérieur sans casser les autres, tant que son contrat reste le même.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : à venir, le QA Backend lira les import.
+
+- **Aucun import circulaire (A importe B qui importe A).**
+  Pourquoi : l'application peut refuser de démarrer, et le code devient impossible à découper.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : à venir, le QA Backend détectera les imports circulaires.
+
+- **Un type (schema, modele) est defini a un seul endroit ; ailleurs on l'importe, on ne le recopie pas.**
+  Pourquoi : deux copies d'un même type finissent toujours par diverger.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **Avant de changer une fonction d'un service.py, adapte tous les domaines qui l'appellent.**
+  Pourquoi : un contrat modifié d'un seul côté casse les autres domaines.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : les tests pytest le montrent s'ils échouent ; le reste attend la revue prévue.

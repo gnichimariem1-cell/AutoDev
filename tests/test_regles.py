@@ -91,3 +91,20 @@ def test_standards_genielab_partie_1_dans_les_regles():
         assert "standards de programmation GENIELab, partie 1" in texte, agent
         assert "500 lignes au plus" in texte, agent
     assert "Pas de valeur magique" in regles_de("developer")
+
+
+def test_standards_genielab_partie_2_dans_les_regles():
+    """Standards GENIELab, partie 2 : decoupage par domaine (Architect) et frontieres (Developer)."""
+    architect, developer = regles_de("architect"), regles_de("developer")
+    assert "standards de programmation GENIELab, partie 2" in architect
+    assert "Decoupe le backend par domaine metier" in architect
+    assert "que son service.py ou son schemas.py" in developer and "Aucun import circulaire" in developer
+
+
+@patch("src.agent_architect.architect.subprocess.run", return_value=OK)
+def test_exemple_de_l_architect_par_domaine(mock_run):
+    """L'exemple de la consigne montre des dossiers par domaine, comme la regle le demande."""
+    from src.agent_architect.architect import generer_architecture
+    generer_architecture(USER_STORIES)
+    consigne = _consigne(mock_run)
+    assert "app/reservations/service.py - contrat" in consigne and "app/models.py - modeles" not in consigne

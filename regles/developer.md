@@ -100,3 +100,57 @@
   Pourquoi : une variable d'environnement lue à dix endroits ne se change pas en un seul.
   Origine : standards de programmation GENIELab, partie 3.
   Contrôle : le QA Backend signale un os.getenv lu ailleurs que dans app/core/ (avertissement).
+
+## Standards GENIELab : Python, commentaires et erreurs
+
+- **Nommage Python : fichiers, fonctions et variables en snake_case, classes en PascalCase, constantes en MAJUSCULES ; noms complets.**
+  Pourquoi : tout le monde lit le code de la même façon.
+  Origine : standards de programmation GENIELab, partie 8.
+  Contrôle : le QA Backend avec ruff (famille N) ; signalé.
+
+- **Une docstring dans chaque classe et chaque fonction publique : role, parametres, valeur retournee, erreurs utiles.**
+  Pourquoi : l'appelant sait ce que fait la fonction sans lire son code.
+  Origine : standards de programmation GENIELab, partie 8.
+  Contrôle : le QA Backend avec ruff (D101, D102, D103) signale les docstrings absentes ; leur contenu : revue.
+
+- **4 espaces d'indentation, 120 caracteres au plus par ligne, PEP 8 pour le reste.**
+  Pourquoi : un code au même format se relit et se compare plus facilement.
+  Origine : standards de programmation GENIELab, partie 8.
+  Contrôle : le QA Backend avec ruff (E501, W191) ; signalé.
+
+- **Pas de code mort laisse en commentaire (Git garde l'historique) ; un TODO renvoie a un ticket.**
+  Pourquoi : un vieux code commenté trompe le lecteur ; un TODO sans ticket est oublié.
+  Origine : standards de programmation GENIELab, partie 9.
+  Contrôle : le QA Backend avec ruff (ERA001, TD003) ; signalé.
+
+- **Jamais d'except vide ni d'except: pass : une erreur attendue est traitee, sinon elle remonte ; ne jamais transformer un echec en succes.**
+  Pourquoi : une erreur cachée devient un bug introuvable.
+  Origine : standards de programmation GENIELab, partie 10.
+  Contrôle : le QA Backend avec ruff (E722, S110, S112) ; bloquant → Developer.
+
+- **Chaque appel externe (requests, httpx) a un delai maximal (timeout=...) ; les journaux passent par logging, pas par print.**
+  Pourquoi : sans délai, une application peut rester bloquée pour toujours sur un service qui ne répond pas.
+  Origine : standards de programmation GENIELab, partie 10.
+  Contrôle : le QA Backend avec ruff (S113 bloquant → Developer, T201 signalé).
+
+## Standards GENIELab : données, sécurité et tests
+
+- **Chaque table a une cle primaire ; unicite, champs obligatoires (nullable=False) et cles etrangeres (avec ondelete) suivent les regles metier ; une contrainte en base complete la validation de l'application.**
+  Pourquoi : une règle seulement vérifiée par le code peut être contournée ; la base la garantit.
+  Origine : standards de programmation GENIELab, partie 11.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **Types adaptes : Numeric pour les montants (jamais Float), DateTime(timezone=True) pour les dates et heures.**
+  Pourquoi : un Float arrondit les montants ; une heure sans fuseau devient fausse au changement d'heure.
+  Origine : standards de programmation GENIELab, partie 11.
+  Contrôle : le QA Backend signale un montant en Float et une date sans fuseau (avertissement).
+
+- **Une verification suivie d'une ecriture (ex : creneau libre puis reservation) se fait dans une seule transaction, avec une contrainte en base si possible.**
+  Pourquoi : deux réservations envoyées en même temps ne doivent pas passer toutes les deux.
+  Origine : standards de programmation GENIELab, partie 11.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **CORS limite aux origines autorisees : jamais allow_origins=["*"] avec allow_credentials=True ; routes de test ou de debug desactivees en production.**
+  Pourquoi : une API ouverte à tous les sites avec les cookies de l'utilisateur permet de voler sa session.
+  Origine : standards de programmation GENIELab, partie 12.
+  Contrôle : la Sécurité : « CORS limité » ; "*" avec allow_credentials=True revient au Developer, "*" seul est signalé.

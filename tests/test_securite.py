@@ -98,7 +98,7 @@ def test_bilan_statique_tableau_et_agents(tmp_path, monkeypatch):
         str(tmp_path / "backend"), str(tmp_path))
     resultats = {c.nom: c.resultat for c in controles}
     assert resultats == {"Failles dans le code Python": "ok", "Bibliothèques à failles connues": "non verifie",
-                         "Secrets dans tout le projet": "echec", "Docker bien fermé": "ok"}
+                         "Secrets dans tout le projet": "echec", "Docker bien fermé": "ok", "CORS limité": "ok"}
     assert list(bloquants) == ["Frontend"] and "jeton GitHub" in bloquants["Frontend"][0]
 
 

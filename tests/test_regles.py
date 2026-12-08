@@ -118,3 +118,40 @@ def test_standards_genielab_partie_3_dans_les_regles():
     assert "Range les tests par domaine" in regles_de("test_agent")
     for agent in ("developer", "architect", "test_agent"):
         assert "standards de programmation GENIELab, partie 3" in regles_de(agent), agent
+
+
+def test_standards_genielab_partie_4_dans_les_regles():
+    """Standards GENIELab, partie 4 : appels a l'API regroupes, pages, rafraichissement verifie par l'E2E."""
+    assert "Tous les appels a l'API sont dans js/api/" in regles_de("frontend")
+    assert "frontend/js/api/<domaine>.js" in regles_de("architect")
+    assert "se met a jour sans recharger la page" in regles_de("agent_e2e")
+    for agent in ("frontend", "architect", "agent_e2e"):
+        assert "standards de programmation GENIELab, partie 4" in regles_de(agent), agent
+
+
+def test_standards_genielab_partie_5_dans_les_regles():
+    """Standards GENIELab, partie 5 : interface et accessibilite (Frontend, verifiee par le QA et l'E2E)."""
+    frontend, e2e = regles_de("frontend"), regles_de("agent_e2e")
+    assert 'meta name="viewport"' in frontend and "Un seul titre <h1> par page" in frontend
+    assert "WCAG 2.2 AA" in frontend and "aria-describedby" in frontend
+    assert "a 360 px de large" in e2e and "double-clique" in e2e
+    for agent in ("frontend", "agent_e2e"):
+        assert "standards de programmation GENIELab, partie 5" in regles_de(agent), agent
+
+
+def test_standards_genielab_parties_8_a_10_dans_les_regles():
+    """Standards GENIELab, parties 8 a 10 : nommage, docstrings, commentaires, erreurs cachees, delais."""
+    developer, test_agent = regles_de("developer"), regles_de("test_agent")
+    assert "Nommage Python" in developer and "Jamais d'except vide" in developer and "timeout=" in developer
+    assert "Une docstring dans chaque classe" in developer and "Pas de code mort" in developer
+    assert "Nommage Python" in test_agent and "timeout=" in test_agent
+    assert "standards de programmation GENIELab, partie 10" in developer
+
+
+def test_standards_genielab_parties_11_a_13_dans_les_regles():
+    """Standards GENIELab, parties 11 a 13 : modele de donnees, types, CORS, Arrange-Act-Assert, acces d'autrui."""
+    assert "decris le modele de donnees" in regles_de("architect")
+    developer, test_agent = regles_de("developer"), regles_de("test_agent")
+    assert "Numeric pour les montants" in developer and "allow_credentials=True" in developer
+    assert "Arrange-Act-Assert" in test_agent and "un autre utilisateur ne peut ni la voir" in test_agent
+    assert "standards de programmation GENIELab, partie 13" in test_agent

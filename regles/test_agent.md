@@ -39,3 +39,27 @@
   Pourquoi : on retrouve tout de suite les tests d'un domaine quand il change.
   Origine : standards de programmation GENIELab, partie 3.
   Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+## Standards GENIELab : Python, commentaires et erreurs
+
+- **Nommage Python : fonctions et variables en snake_case, classes en PascalCase, constantes en MAJUSCULES ; 120 caracteres au plus par ligne.**
+  Pourquoi : les tests se lisent comme le reste du code.
+  Origine : standards de programmation GENIELab, partie 8.
+  Contrôle : aucun (les tests appartiennent au Test Agent, le QA ne les analyse pas).
+
+- **Un appel externe dans un test (requests, httpx) a toujours un delai maximal (timeout=...).**
+  Pourquoi : un test ne doit jamais rester bloqué sur un service qui ne répond pas.
+  Origine : standards de programmation GENIELab, partie 10.
+  Contrôle : aucun (les tests appartiennent au Test Agent, le QA ne les analyse pas).
+
+## Standards GENIELab : données, sécurité et tests
+
+- **Chaque test suit Arrange-Act-Assert : preparer les donnees, faire une seule action, verifier le resultat.**
+  Pourquoi : un test qui fait une seule chose dit tout de suite ce qui ne marche plus.
+  Origine : standards de programmation GENIELab, partie 13.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **Pour chaque ressource qui appartient a un utilisateur, un test verifie qu'un autre utilisateur ne peut ni la voir ni la modifier (403 ou 404).**
+  Pourquoi : voir ses projets ne suffit pas : il faut voir seulement les siens.
+  Origine : standards de programmation GENIELab, partie 13.
+  Contrôle : les tests pytest, exécutés par le QA Backend.

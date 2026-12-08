@@ -43,3 +43,27 @@
 
 - **En tete du fichier de scenarios, ecris en commentaire un tableau de couverture : user story → scenarios API et interface.**
   Pourquoi : on voit d'un coup d'œil quelle user story n'est pas couverte.
+
+## Standards GENIELab : frontend
+
+- **Pour chaque action qui cree, modifie ou supprime, un scenario d'interface verifie que la liste affichee se met a jour sans recharger la page.**
+  Pourquoi : c'est la seule façon de vérifier le rafraîchissement : il faut utiliser vraiment la page.
+  Origine : standards de programmation GENIELab, partie 4.
+  Contrôle : les Tests E2E exécutent ce scénario ; un échec revient au Frontend.
+
+## Standards GENIELab : interface et accessibilité
+
+- **Pour chaque page principale, un scenario l'ouvre a 360 px de large (page.set_viewport_size) et verifie qu'il n'y a pas de defilement horizontal (scrollWidth <= clientWidth).**
+  Pourquoi : c'est la taille d'un petit téléphone, exigée par le standard.
+  Origine : standards de programmation GENIELab, partie 5.
+  Contrôle : les Tests E2E ; un échec revient au Frontend.
+
+- **Pour un formulaire qui cree un element, un scenario double-clique sur le bouton d'envoi et verifie qu'un seul element est cree ; pour une suppression, qu'une confirmation est demandee.**
+  Pourquoi : un double clic ne doit jamais créer deux éléments, ni une suppression partir sans confirmation.
+  Origine : standards de programmation GENIELab, partie 5.
+  Contrôle : les Tests E2E ; un échec revient au Frontend.
+
+- **Le scenario des champs obligatoires vides verifie aussi que le message est relie au champ (attribut aria-describedby du champ = id du message).**
+  Pourquoi : le message doit être lu avec le bon champ.
+  Origine : standards de programmation GENIELab, partie 5.
+  Contrôle : les Tests E2E ; un échec revient au Frontend.

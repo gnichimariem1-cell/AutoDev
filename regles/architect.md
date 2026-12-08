@@ -34,3 +34,17 @@
   Pourquoi : le Developer sait où mettre ce qui sert à tous les domaines.
   Origine : standards de programmation GENIELab, partie 3.
   Contrôle : le QA Backend vérifie que chaque fichier annoncé existe.
+
+## Standards GENIELab : frontend
+
+- **Annonce le frontend par page et par domaine : frontend/js/pages/<page>.js pour chaque page, frontend/js/api/<domaine>.js pour chaque domaine du backend.**
+  Pourquoi : le Frontend sait où ranger chaque fichier, comme le Developer pour le backend.
+  Origine : standards de programmation GENIELab, partie 4.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+## Standards GENIELab : données, sécurité et tests
+
+- **Dans la justification, decris le modele de donnees : entites, relations, contraintes (unicite, non nul) et ce qui se passe a la suppression (cascade ou refus).**
+  Pourquoi : on réfléchit aux données avant d'écrire le code, comme le demande le standard.
+  Origine : standards de programmation GENIELab, partie 11.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).

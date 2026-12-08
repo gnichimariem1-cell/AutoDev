@@ -21,6 +21,7 @@ from pathlib import Path
 
 import yaml
 
+from src.agent_securite.cors import controler_cors
 from src.agent_qa.controles_code import analyser_bandit, _resume
 from src.agent_securite import revue_ia
 from src.agent_securite.decisions import consigne
@@ -157,7 +158,7 @@ def controler_docker(dossier_docker: str) -> tuple[list[str], list[str], int]:
 
 
 def controler_securite_statique(dossier_backend: str, dossier_docker: str):
-    """Les 4 controles sans IA qui lisent les fichiers. Renvoie (controles, erreurs bloquantes
+    """Les 5 controles sans IA qui lisent les fichiers. Renvoie (controles, erreurs bloquantes
     par agent {agent: [erreurs]}, avertissements)."""
     controles, bloquants, avertissements = [], {}, []
 
@@ -213,6 +214,15 @@ def controler_securite_statique(dossier_backend: str, dossier_docker: str):
         for e in problemes:
             bloquer("Dockerization", f"Docker : {e}")
         avertissements += [f"Docker : {e}" for e in conseils]
+
+    ouverts, larges, cors_trouve = controler_cors(dossier_backend)
+    controles.append(ControleQA(
+        nom="CORS limité", resultat="echec" if ouverts else "avertissement" if larges else "ok",
+        detail=_resume(ouverts + larges) if ouverts or larges
+        else "origines autorisées listées" if cors_trouve else "pas de CORS dans le backend", si_echec="Developer"))
+    for e in ouverts:
+        bloquer("Developer", f"CORS ouvert a tous avec identifiants : {e} : lister les origines autorisees")
+    avertissements += [f"CORS : {e}" for e in larges]
     return controles, bloquants, avertissements
 
 

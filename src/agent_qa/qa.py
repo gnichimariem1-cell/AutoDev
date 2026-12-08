@@ -4,6 +4,8 @@ import subprocess
 import json
 import shutil
 from pathlib import Path
+from src.agent_qa.appels_api import controler_appels_api
+from src.agent_qa.interface_pages import controler_interface
 from src.agent_qa.taille_fichiers import controler_taille_frontend
 from src.common.schemas import ControleQA, RapportQA, RapportQAFrontend
 from src.common.commandes_externes import problemes_securite_claude
@@ -279,7 +281,8 @@ def lancer_tests_frontend(dossier_code: str, dossier_backend: str | None = None)
     Erreurs (renvoyees au Frontend Agent pour correction) : index.html manquant, page
     vide, syntaxe JavaScript (node --check), liens locaux casses (scripts, styles,
     images, pages), champs de formulaire sans label, secret ecrit dans le JavaScript, fichier de
-    plus de 500 lignes (standards GENIELab).
+    plus de 500 lignes, appel a l'API hors de js/api/, page sans viewport ou sans un seul h1
+    (standards GENIELab).
     Avertissements (signales, ne bloquent pas) : Node absent, appels d'API sans route
     correspondante dans le backend."""
     dossier = Path(dossier_code)
@@ -333,10 +336,16 @@ def lancer_tests_frontend(dossier_code: str, dossier_backend: str | None = None)
     ]
     controle_taille, e_taille = controler_taille_frontend(dossier_code)
     controles.append(controle_taille)
+    controles_api, e_appels, adresses_doubles = controler_appels_api(dossier_code)
+    controles += controles_api
+    avertissements.extend(adresses_doubles)
+    controles_interface, e_interface, remarques_interface = controler_interface(dossier_code)
+    controles += controles_interface
+    avertissements.extend(remarques_interface)
     if dossier_backend and Path(dossier_backend).is_dir():
         controles.append(ControleQA(nom="Routes de l'API appelées", resultat="avertissement" if routes else "ok",
                                     detail=" · ".join(routes[:3]) if routes else "chaque appel correspond à une route du backend"))
-    erreurs = e_pages + e_liens + e_labels + e_js + e_secrets + e_taille
+    erreurs = e_pages + e_liens + e_labels + e_js + e_secrets + e_taille + e_appels + e_interface
 
     return RapportQAFrontend(
         fichiers_verifies=fichiers_verifies,

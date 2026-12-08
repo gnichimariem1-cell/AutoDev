@@ -92,7 +92,7 @@ def test_lancer_tests_frontend_detecte_index_manquant(tmp_path):
 
 
 def test_lancer_tests_frontend_ok_si_index_present(tmp_path):
-    (tmp_path / "index.html").write_text("<html></html>")
+    (tmp_path / "index.html").write_text(PAGE_OK)
     rapport = lancer_tests_frontend(str(tmp_path))
     assert rapport.succes is True
     assert rapport.erreurs == []
@@ -134,6 +134,11 @@ def test_erreur_de_collecte_sans_coverage_est_un_echec(mock_run, tmp_path, monke
 
 # --- Controle statique du frontend : liens, labels, pages vides, routes d'API ---
 
+# Page minimale qui respecte les standards GENIELab (viewport, un seul h1) : les tests qui verifient
+# autre chose (secrets, routes, tableau) ne sont pas bloques par ces controles.
+PAGE_OK = '<meta name="viewport" content="width=device-width, initial-scale=1"><h1>Accueil</h1>'
+
+
 def _front(tmp_path, pages, js=None):
     for nom, contenu in pages.items():
         (tmp_path / nom).parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +158,7 @@ def test_qa_front_liens_casses_et_labels(_, tmp_path):
                       '<input id="debut" type="date"><label>Fin <input name="fin"></label>'
                       '<input type="hidden" name="t"><select aria-label="Filtre"></select><textarea name="note"></textarea>',
         "vide.html": "  \n",
-    }, js={"js/app.js": "fetch('/x')"})
+    }, js={"js/app.js": "console.log('x')"})
     rapport = lancer_tests_frontend(dossier)
     assert rapport.succes is False
     texte = "\n".join(rapport.erreurs)
@@ -170,7 +175,7 @@ def test_qa_front_liens_casses_et_labels(_, tmp_path):
 def test_qa_front_routes_d_api_absentes(_, tmp_path):
     front = tmp_path / "frontend"
     back = tmp_path / "backend"
-    _front(front, {"index.html": "<html></html>"}, js={
+    _front(front, {"index.html": PAGE_OK}, js={
         "js/api.js": "fetch(`${API_URL}/projects/${id}/compare`); fetch(`${API_URL}/projects/${id}/comparaison`);"
                      "fetch('/api/experiences?page=2'); api.post('/reservations', {})"})
     (back / "app" / "routes").mkdir(parents=True)
@@ -184,7 +189,7 @@ def test_qa_front_routes_d_api_absentes(_, tmp_path):
 
 
 def test_qa_front_sans_backend_pas_d_avertissement_de_route(tmp_path):
-    rapport = lancer_tests_frontend(_front(tmp_path, {"index.html": "<html></html>"}), str(tmp_path / "absent"))
+    rapport = lancer_tests_frontend(_front(tmp_path, {"index.html": PAGE_OK}), str(tmp_path / "absent"))
     assert rapport.succes is True and not any("appelle" in a for a in rapport.avertissements)
 
 
@@ -202,19 +207,23 @@ def test_carte_qa_front_affiche_les_avertissements():
 
 @patch("src.agent_qa.qa.shutil.which", return_value=None)
 def test_qa_front_tableau_des_controles(_, tmp_path):
-    dossier = _front(tmp_path, {"index.html": '<script src="js/app.js"></script><label for="n">N</label><input id="n">'},
+    dossier = _front(tmp_path, {"index.html": PAGE_OK + '<script src="js/app.js"></script>'
+                                              '<label for="n">N</label><input id="n">'},
                      js={"js/app.js": "const x = 1;"})
     rapport = lancer_tests_frontend(dossier)
     noms = [c.nom for c in rapport.controles]
     assert noms == ["Pages présentes et non vides", "Syntaxe JavaScript", "Liens locaux", "Labels des champs",
-                    "Aucun secret dans le JavaScript", "Taille des fichiers"]
-    assert [c.resultat for c in rapport.controles] == ["ok", "non verifie", "ok", "ok", "ok", "ok"]
+                    "Aucun secret dans le JavaScript", "Taille des fichiers", "Appels à l'API regroupés",
+                    "Adresse de l'API définie une fois", "Balise viewport", "Un titre h1 par page",
+                    "Couleurs dans des variables", "Focus visible", "Mouvement réduit"]
+    assert [c.resultat for c in rapport.controles] == ["ok", "non verifie", "ok", "ok", "ok", "ok", "ok", "ok",
+                                                       "ok", "ok", "ok", "ok", "ok"]
     assert "1 lien(s)" in rapport.controles[2].detail and "1 champ(s)" in rapport.controles[3].detail
 
 
 @patch("src.agent_qa.qa.shutil.which", return_value=None)
 def test_qa_front_secret_dans_le_javascript_bloque(_, tmp_path):
-    dossier = _front(tmp_path, {"index.html": "<html></html>"},
+    dossier = _front(tmp_path, {"index.html": PAGE_OK},
                      js={"js/api.js": "const API_KEY = 'sk-ant-abcdefghijklmnopqrstuvwxyz123';\nfetch('/x')",
                          "js/ok.js": "const password = document.getElementById('mdp').value;"})
     rapport = lancer_tests_frontend(dossier)

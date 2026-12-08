@@ -12,6 +12,10 @@
   (voir imports_domaines.py).
 - Routes (standards GENIELab) : requete a la base ou connexion creee dans une route -> bloquant ;
   configuration lue hors de app/core/ -> signale (voir routes_backend.py).
+- Style, commentaires et erreurs cachees (standards GENIELab, ruff) : except vide ou requests sans
+  timeout -> bloquant ; style et commentaires -> signale (voir style_python.py).
+- Types des donnees (standards GENIELab) : montant en Float, date sans fuseau -> signale
+  (voir types_donnees.py).
 Un outil absent (ruff, bandit) donne « non verifie » : jamais un faux succes.
 Les tests (dossier tests/) appartiennent au Test Agent : ils ne sont pas analyses.
 """
@@ -23,6 +27,8 @@ from pathlib import Path
 
 from src.agent_qa.imports_domaines import controler_imports
 from src.agent_qa.routes_backend import controler_routes
+from src.agent_qa.style_python import controler_style
+from src.agent_qa.types_donnees import controler_types
 from src.agent_qa.taille_fichiers import controler_taille_backend
 from src.common.schemas import ControleQA
 
@@ -193,4 +199,13 @@ def controler_code(dossier_backend: str, architecture=None, user_stories=None, p
     controles += routes
     bloquants += erreurs_routes
     avertissements += configuration
+
+    style, erreurs_cachees, remarques_style = controler_style(dossier_backend)
+    controles += style
+    bloquants += erreurs_cachees
+    avertissements += remarques_style
+
+    types, remarques_types = controler_types(dossier_backend)
+    controles.append(types)
+    avertissements += remarques_types
     return controles, bloquants, avertissements

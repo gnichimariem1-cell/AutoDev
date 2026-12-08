@@ -155,3 +155,18 @@ def test_standards_genielab_parties_11_a_13_dans_les_regles():
     assert "Numeric pour les montants" in developer and "allow_credentials=True" in developer
     assert "Arrange-Act-Assert" in test_agent and "un autre utilisateur ne peut ni la voir" in test_agent
     assert "standards de programmation GENIELab, partie 13" in test_agent
+
+
+def test_acceptation_par_user_story_dans_les_regles():
+    """Chaque scenario E2E dit quels criteres d'acceptation il verifie."""
+    e2e = regles_de("agent_e2e")
+    assert '"""Criteres : US3-1, US3-2"""' in e2e
+    assert "a partir de 1" in e2e
+    assert "acceptation par user story" in e2e
+
+
+def test_bibliotheques_des_scenarios_e2e_dans_les_regles():
+    """L'Agent E2E n'utilise que les bibliotheques installees, sans masquer un import manquant."""
+    e2e = regles_de("agent_e2e")
+    assert "pytest, httpx, playwright, pypdf" in e2e
+    assert "jamais devenir une AssertionError" in e2e

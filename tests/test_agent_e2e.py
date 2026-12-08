@@ -426,3 +426,19 @@ def test_galerie_des_captures_et_run_archive(tmp_path, monkeypatch):
     assert all(str(archive) in chemin for chemin, _ in galerie["value"])
     assert app.galerie_du_run(dict(resultat, _en_cours="e2e"))["visible"] is False
     assert app.galerie_du_run(None)["visible"] is False
+
+
+def test_consigne_donne_les_criteres_numerotes():
+    """L'Agent E2E recoit « US1-1 : ... » et doit citer les criteres dans chaque test."""
+    from tests import sorties as s
+    consigne = e2e.consigne_e2e(s.USER_STORIES, "demande", "b", "e2e", "f")
+    premiere = s.USER_STORIES.user_stories[0]
+    assert f"- {premiere.id}-1 : {premiere.criteres_acceptation[0]}" in consigne
+    assert '"""Criteres : US3-1, US3-2"""' in consigne
+    assert "premiere ligne de CHAQUE test" in consigne
+
+
+def test_pypdf_installe_pour_les_scenarios_e2e():
+    """Les scenarios E2E lisent le contenu des PDF exportes avec pypdf."""
+    import pypdf
+    assert pypdf.PdfReader

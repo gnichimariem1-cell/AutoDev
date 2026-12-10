@@ -5,6 +5,7 @@ from pathlib import Path
 from src.common.schemas import BesoinUtilisateur, SortiePO, SortieFrontend, SortieArchitecte
 from src.agent_test.testeur import bloc_besoin
 from src.common.regles import bloc_regles
+from src.common.consommation import executer_claude
 
 CLAUDE_BIN = shutil.which("claude") or "claude"
 
@@ -66,7 +67,7 @@ def generer_frontend(
         bloc_conception=_bloc_conception(architecture, organisation_interface),
     ) + bloc_regles("frontend")
 
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Read,Write,Edit,Bash"],
         input=prompt,
         capture_output=True, text=True, timeout=600,
@@ -90,7 +91,7 @@ def appliquer_corrections_frontend(
 {json.dumps(rapport_erreurs, ensure_ascii=False, indent=2)}
 {bloc_regles('frontend')}"""
 
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Read,Write,Edit,Bash"],
         input=prompt,
         capture_output=True, text=True, timeout=1200,

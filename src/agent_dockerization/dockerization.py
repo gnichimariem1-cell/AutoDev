@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 from src.common.schemas import SortieDockerization
 from src.common.regles import bloc_regles
+from src.common.consommation import executer_claude
 
 CLAUDE_BIN = shutil.which("claude") or "claude"
 
@@ -68,7 +69,7 @@ Ecris les fichiers directement sur disque, dans {dossier_sortie}/ uniquement."""
 
     # Pas de Bash : avec le socket Docker monte, l'agent lancait lui-meme
     # docker compose up, depassait le timeout et laissait des conteneurs (issue #2).
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Read,Write,Edit"],
         input=prompt,
         capture_output=True, text=True, timeout=300,
@@ -102,7 +103,7 @@ Garde la premiere ligne « name: ... » du docker-compose.yml, ne mets aucun sec
 Erreurs de validation :
 {json.dumps(rapport_erreurs, ensure_ascii=False, indent=2)}"""
 
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Read,Write,Edit"],
         input=prompt,
         capture_output=True, text=True, timeout=600,

@@ -47,6 +47,7 @@ from pathlib import Path
 from src.agent_validation_docker import validation_docker as vd
 from src.common.schemas import SortiePO, SortieAgentE2E, ScenarioE2E, RapportE2E, EchecE2E, CaptureE2E
 from src.common.regles import bloc_regles
+from src.common.consommation import executer_claude
 
 CLAUDE_BIN = shutil.which("claude") or "claude"
 NOM_PROJET = "autodev-e2e"
@@ -308,7 +309,7 @@ l'ancien comportement), numerotes a la suite des scenarios existants. Dans le JS
 
 """ + consigne)
     ecrire_fichiers_autodev(dossier)
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Read,Write,Edit,Glob,Grep"],
         input=consigne,
         capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),
@@ -555,7 +556,7 @@ Regles :
 - ne modifie ni conftest.py, ni pytest.ini, ni les autres scenarios, ni l'application ;
 - n'execute aucune commande : AutoDev relance les scenarios lui-meme.
 {bloc_regles('agent_e2e')}"""
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Read,Write,Edit,Glob,Grep"],
         input=consigne, capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),
         encoding="utf-8", errors="replace",

@@ -6,6 +6,7 @@ from pathlib import Path
 from src.common.schemas import BesoinUtilisateur, SortiePO, SortieDev, SortieArchitecte
 from src.agent_test.testeur import CONTRAT_TECHNIQUE, bloc_besoin
 from src.common.regles import bloc_regles
+from src.common.consommation import executer_claude
 
 CLAUDE_BIN = shutil.which("claude") or "claude"
 
@@ -66,7 +67,7 @@ a partir de ce README.md.
 {bloc_regles('developer')}
 Écris les fichiers directement sur disque."""
 
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Write,Edit,Bash"],
         input=prompt,
         capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),
@@ -88,7 +89,7 @@ def appliquer_corrections(rapport_erreurs: list[str], dossier_sortie: str = "out
 Ne modifie PAS et ne supprime PAS les fichiers de tests ({dossier_sortie}/tests/) :
 corrige uniquement le code de l'application pour que les tests existants passent.
 {bloc_regles('developer')}"""
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Write,Edit,Bash"],
         input=prompt,
         capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),

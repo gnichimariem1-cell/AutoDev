@@ -22,6 +22,7 @@ from src.agent_po.analyse_demande import (
     analyse_active, analyser_demande, analyse_par_les_regles, QUESTIONS_PAR_DEFAUT,
 )
 from src.agent_orchestrateur.etat import MAX_TENTATIVES
+from src.common.consommation import consommation_du_run, FENETRES
 from src.agent_orchestrateur.orchestrateur import (
     executer_pipeline_en_direct, reprendre_pipeline_en_direct, point_de_reprise, RepriseImpossible,
     rejouer_pipeline_en_direct, point_de_rejeu, ETAPES_REJOUABLES, etapes_atteintes,
@@ -1489,6 +1490,7 @@ def _cartes(resultat, en_cours, partie=None) -> str:
     partie="haut" : seulement la carte Product Owner ; "bas" : toutes les autres
     (dans « Run en cours », les questions du Product Owner s'affichent entre les deux)."""
     blocs = _blocs_par_etape(resultat) if resultat else []
+    tokens = tokens_par_carte(resultat)
     cartes = []
     for libelle, etat, detail in etats_des_etapes(resultat):
         fond, bord, couleur, icone = STYLE_CARTE[etat]
@@ -1506,7 +1508,10 @@ def _cartes(resultat, en_cours, partie=None) -> str:
             ligne = "en attente" if en_cours else "non atteint"
         entete = (f'<div style="flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 14px">'
                   f'<span style="font-weight:700;font-size:15px;color:{couleur};min-width:170px">{icone}{_e(libelle)}</span>'
-                  f'<span style="font-size:13.5px;color:#374151;overflow-wrap:anywhere">{_e(ligne)}</span></div>')
+                  f'<span style="font-size:13.5px;color:#374151;overflow-wrap:anywhere">{_e(ligne)}</span>'
+                  + (f'<span style="font-size:12px;color:#6B7280;margin-left:auto">'
+                     f'{_e(_nombre_tokens(tokens[libelle]["tokens"]))} tokens · {_e(_cout(tokens[libelle]["cout_usd"]))}'
+                     f'</span>' if libelle in tokens else "") + '</div>')
         cadre = (f'border:1px solid #E5E7EB;border-left:5px solid {bord};border-radius:10px;background:{fond};'
                  f'scroll-margin-top:12px')
         sections = [b for b in blocs if b[0] == libelle]
@@ -1540,12 +1545,82 @@ def _chiffres(resultat) -> str:
         (f"{qa.tests_passes}/{qa.tests_passes + qa.tests_echoues}" if qa else "—", "tests réussis"),
         (f"{qa.couverture_pct:.0f} %" if qa else "—", "couverture du code"),
         (f"{terminees}/{len(ETAPES_BARRE)}", "étapes terminées"),
+        _tuile_tokens(resultat),
+        *_tuile_limites(resultat),
     ]
     return ('<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0">'
-            + "".join(f'<div style="border:1px solid #E5E7EB;border-radius:10px;padding:8px 12px;background:#FFFFFF">'
+            + "".join(f'<div title="{_e(info[0]) if info else ""}" style="border:1px solid #E5E7EB;border-radius:10px;'
+                      f'padding:8px 12px;background:#FFFFFF">'
                       f'<div style="font-size:22px;font-weight:700;color:#111827">{_e(v)}</div>'
-                      f'<div style="font-size:12px;color:#6B7280">{_e(t)}</div></div>' for v, t in valeurs)
+                      f'<div style="font-size:12px;color:#6B7280">{_e(t)}</div></div>' for v, t, *info in valeurs)
             + "</div>")
+
+
+# Noeud du graphe -> carte ou ses tokens sont comptes (une correction compte pour l'agent qui corrige)
+NOEUD_VERS_CARTE = {**{noeud: libelle for noeud, libelle, _ in ETAPES_BARRE},
+                    "revision_tests": "Test Agent", "correction_backend": "Developer",
+                    "correction_frontend": "Frontend", "correction_docker": "Dockerization",
+                    "correction_securite": "Sécurité", "correction_e2e": "Agent E2E"}
+
+
+def _nombre_tokens(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f} M".replace(".", ",")
+    if n >= 1_000:
+        return f"{n / 1_000:.1f} k".replace(".", ",")
+    return str(n)
+
+
+def _cout(usd: float) -> str:
+    return f"≈ {usd:.2f} $".replace(".", ",")
+
+
+def _detail_tokens(bloc: dict) -> str:
+    def n(valeur):
+        return f"{valeur:,}".replace(",", " ")
+    return (f"entrée {n(bloc['entree'])} · sortie {n(bloc['sortie'])} · cache écrit {n(bloc['cache_ecrit'])} · "
+            f"cache lu {n(bloc['cache_lu'])} · coût estimé au tarif de l'API {_cout(bloc['cout_usd'])}")
+
+
+def _tuile_tokens(resultat) -> tuple:
+    conso = consommation_du_run(resultat.get("id_run", ""))
+    if not conso:
+        return ("—", "tokens consommés")
+    total = conso["total"]
+    return (_nombre_tokens(total["tokens"]), f"tokens consommés · {_cout(total['cout_usd'])}",
+            f"{conso['appels']} appel(s) à Claude : {_detail_tokens(total)}")
+
+
+def _pourcent(part: float) -> str:
+    return f"{part * 100:.0f} %"
+
+
+def _tuile_limites(resultat) -> list[tuple]:
+    """Part des limites du compte Claude prise par le run (abonnement seulement ; aucune case sinon)."""
+    limites = (consommation_du_run(resultat.get("id_run", "")) or {}).get("limites") or {}
+    if not limites:
+        return []
+    ordre = [nom for nom in FENETRES if nom in limites] + [nom for nom in limites if nom not in FENETRES]
+    principale = limites[ordre[0]]
+    autres = " · ".join(f"{_pourcent(limites[nom]['part'])} {FENETRES.get(nom, nom)}" for nom in ordre[1:])
+    niveaux = " ; ".join(
+        f"{FENETRES.get(nom, nom)} : {_pourcent(limites[nom]['actuel'])} utilisé, remis à zéro le "
+        f"{time.strftime('%d/%m à %H:%M', time.localtime(limites[nom]['reset']))}" for nom in ordre)
+    return [(f"≈ {_pourcent(principale['part'])}",
+             f"de la limite {FENETRES.get(ordre[0], ordre[0])} du compte" + (f" · {autres}" if autres else ""),
+             f"Hausse du taux d'utilisation du compte Claude pendant le run (au centième près ; compte aussi ce "
+             f"que le compte a consommé ailleurs pendant ce temps). Niveau au dernier appel : {niveaux}")]
+
+
+def tokens_par_carte(resultat) -> dict[str, dict]:
+    """Libelle de carte -> {"tokens", "cout_usd", "detail"} pour les etapes qui ont appele Claude."""
+    conso = consommation_du_run((resultat or {}).get("id_run", ""))
+    cartes = {}
+    for noeud, bloc in (conso.get("par_etape") or {}).items():
+        carte = cartes.setdefault(NOEUD_VERS_CARTE.get(noeud, noeud), {"tokens": 0, "cout_usd": 0.0})
+        carte["tokens"] += bloc["tokens"]
+        carte["cout_usd"] += bloc["cout_usd"]
+    return cartes
 
 
 def chemin_capture(chemin, resultat) -> Path | None:

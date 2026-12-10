@@ -16,6 +16,7 @@ from pathlib import Path
 
 from src.common.schemas import BesoinUtilisateur, SortiePO, SortieArchitecte, SortieTestAgent
 from src.common.regles import bloc_regles
+from src.common.consommation import executer_claude
 
 CLAUDE_BIN = shutil.which("claude") or "claude"
 
@@ -55,7 +56,7 @@ def _extraire_json(texte: str) -> str:
 
 
 def _appeler_claude(prompt: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return executer_claude(
         [CLAUDE_BIN, "-p", "--allowedTools", "Write,Edit"],
         input=prompt,
         capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),

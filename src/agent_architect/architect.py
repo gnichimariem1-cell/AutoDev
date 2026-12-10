@@ -4,6 +4,7 @@ import os
 import shutil
 from src.common.schemas import SortiePO, SortieArchitecte
 from src.common.regles import bloc_regles
+from src.common.consommation import executer_claude
 
 CLAUDE_BIN = shutil.which("claude") or "claude"
 
@@ -42,7 +43,7 @@ def generer_architecture(user_stories: SortiePO, modification: str = "",
                   f"l'exigent) :\n{architecture_actuelle.model_dump_json(indent=2)}\n"
                   "Reponds avec l'architecture COMPLETE mise a jour.\n\n" + prompt)
 
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p"],
         input=prompt,
         capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),

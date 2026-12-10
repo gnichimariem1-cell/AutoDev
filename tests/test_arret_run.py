@@ -157,3 +157,21 @@ def test_liste_d_arret_quand_l_etape_choisie_vient_de_finir(agents, monkeypatch)
     _, liste, bouton, choix = app.controle_arret({"id_run": "r-arret"})
     assert liste["value"] == "Agent E2E" and liste["choices"] == ["Agent E2E"] == choix
     orchestrateur.annuler_arret("r-arret")
+
+
+def test_liste_d_arret_accepte_l_etape_qui_vient_de_finir():
+    """Le navigateur renvoie encore l'etape qui vient de finir : Gradio ne doit pas la refuser."""
+    from pathlib import Path
+    source = Path("src/agent_form/app.py").read_text(encoding="utf-8")
+    debut = source.index('liste_arret = gr.Dropdown(')
+    assert "allow_custom_value=True" in source[debut:source.index(")", debut)]
+
+
+def test_arret_programme_avec_une_etape_deja_finie(monkeypatch):
+    """« Programmer l'arret » avec une etape deja finie : arret apres l'etape en cours."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(app, "_run_actif", SimpleNamespace(id_run="r-fini", termine=False, debut=0, debut_etape=0))
+    monkeypatch.setattr(app, "_etapes_ou_arreter", lambda resultat: ["Frontend", "QA Frontend"])
+    app._programmer({"id_run": "r-fini"}, "Test Agent")
+    assert orchestrateur.arret_demande("r-fini") and orchestrateur.arret_cible("r-fini") is None
+    orchestrateur.annuler_arret("r-fini")

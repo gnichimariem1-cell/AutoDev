@@ -2956,6 +2956,8 @@ def _programmer(resultat, libelle):
     run = _run_actif
     choix_possibles = _etapes_ou_arreter(resultat)
     en_cours = choix_possibles[0] if choix_possibles else None
+    if libelle not in choix_possibles:  # etape deja finie, encore affichee : arret apres l'etape en cours
+        libelle = None
     demander_arret(run.id_run, None if libelle in (None, en_cours) else _noeud_du_libelle(libelle))
 
 
@@ -3347,6 +3349,7 @@ with gr.Blocks(title="AutoDev — Generateur de backend et frontend automatique"
             # Pendant un run : s'arreter apres une etape (liste, ou clic sur la barre d'etapes)
             with gr.Row(visible=False, elem_classes=["carte", "barre-arret"]) as ligne_arret:
                 liste_arret = gr.Dropdown(choices=[], label="S'arrêter après l'étape", scale=3,
+                                          allow_custom_value=True,  # valeur d'une etape qui vient de finir
                                           info="Ou clique sur une étape de la barre ci-dessous : un rond rouge ⏸ "
                                                "marque où le run s'arrêtera. Rien de ce qui est fait n'est perdu.")
                 bouton_arreter = gr.Button("⏸ Programmer l'arrêt", variant="stop", scale=1)

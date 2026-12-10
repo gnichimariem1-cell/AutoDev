@@ -29,7 +29,7 @@ from pathlib import Path
 
 from src.common.logging_config import configurer_logging
 from src.common.schemas import BesoinUtilisateur
-from src.agent_orchestrateur.experience import titre_affiche
+from src.agent_orchestrateur.titres import titre_affiche
 
 logger = configurer_logging()
 
@@ -42,6 +42,8 @@ ECHEC = "echec"
 ARRETE_MACHINE = "arrete (machine)"
 REMIS = "remis dans la file"
 A_APPROUVER = "user stories a approuver"
+MESSAGE_A_APPROUVER = "à approuver dans « Run en cours », sous la carte Product Owner"
+MESSAGE_A_DECIDER = "remarques de sécurité à décider dans « Run en cours », sous la carte Sécurité"
 ARRETE_MAIN = "arrete a ta demande"
 
 
@@ -146,7 +148,7 @@ class FileAttente:
     # --- Actions de la Vue ---
 
     def ajouter(self, besoin: BesoinUtilisateur) -> ElementFile:
-        titre = titre_affiche(besoin)  # « Labo IA · B · tests après le code » pour une experience
+        titre = titre_affiche(besoin)  # « Labo IA · modification 2 » pour une modification
         with self._verrou:
             for e in self.elements:
                 if e.statut in (EN_ATTENTE, EN_COURS, ARRETE_MACHINE, ARRETE_MAIN) and meme_projet(e.titre, titre):
@@ -281,8 +283,13 @@ class FileAttente:
             element.id_run = etat.get("id_run") or run.id_run or element.id_run
             if etat.get("_a_approuver"):
                 # La suite ecrirait dans le meme output/ : la file attend l'approbation
-                self._finir(element, A_APPROUVER, "relire et approuver dans « Runs existants »")
+                self._finir(element, A_APPROUVER, MESSAGE_A_APPROUVER)
                 self.mettre_en_pause(f"{element.titre} : user stories a approuver")
+                return
+            if etat.get("_a_decider"):
+                # Meme principe : la suite ecrirait dans le meme output/
+                self._finir(element, A_APPROUVER, MESSAGE_A_DECIDER)
+                self.mettre_en_pause(f"{element.titre} : remarques de securite a decider (a approuver)")
                 return
             if etat.get("_arrete"):
                 # Arret demande dans « Run en cours » : la file attend que tu reprennes
@@ -306,6 +313,23 @@ class FileAttente:
             element.statut, element.message, element.reprise = statut, message, False
             self._sauver()
         logger.info("[File] %s (n° %d) : %s %s", element.titre, element.numero, statut, message)
+
+    def approbations_faites(self, attend_encore) -> list[str]:
+        """Projets « a approuver » dont le run n'attend plus (approuve depuis « Run en cours ») :
+        ils passent en TERMINE, et la raison de la pause le dit. La file reste en pause : le
+        run approuve ecrit dans output/, « Reprendre la file » lancera le suivant ensuite."""
+        faits = []
+        with self._verrou:
+            for element in self.elements:
+                if element.statut == A_APPROUVER and element.id_run and not attend_encore(element.id_run):
+                    element.statut, element.message = TERMINE, "approuvé : le run a continué depuis « Run en cours »"
+                    faits.append(element.titre)
+            if faits and not any(e.statut == A_APPROUVER for e in self.elements) and self.en_pause \
+                    and "a approuver" in (self.raison_pause or ""):
+                self.raison_pause = "approbation faite : clique sur « Reprendre la file » quand le run approuvé est fini"
+            if faits:
+                self._sauver()
+        return faits
 
     # --- Fichier JSON ---
 

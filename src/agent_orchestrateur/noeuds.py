@@ -6,7 +6,7 @@ uniquement les cles de l'etat qu'il met a jour. Les decisions (continuer,
 corriger, abandonner) ne sont PAS prises ici mais dans routage.py.
 
 Chaque noeud d'agent est protege par @_proteger : si l'agent leve une exception
-(Ollama injoignable, credit Claude epuise, timeout...), le pipeline ne plante
+(credit Claude epuise, connexion coupee, timeout...), le pipeline ne plante
 pas ; l'erreur est placee dans l'etat et le routage envoie vers le noeud echec,
 pour que la Vue affiche quand meme le rapport detaille.
 """
@@ -24,11 +24,14 @@ from src.agent_architect.architect import generer_architecture
 from src.agent_dev.developer import generer_code, appliquer_corrections
 from src.agent_test.testeur import generer_plan_et_tests, reviser_tests, lire_tests, restaurer_tests
 from src.agent_frontend.frontend import generer_frontend, appliquer_corrections_frontend
-from src.agent_qa.qa import lancer_tests, lancer_tests_frontend, verifier_demarrage
+from src.agent_qa.qa import lancer_tests, lancer_tests_frontend
+from src.agent_qa.controles_code import controler_code, retirer_imports_inutiles
+from src.common.schemas import ControleQA
 from src.agent_dockerization.dockerization import (
     generer_dockerisation, appliquer_corrections_dockerisation, nommer_projet_compose,
 )
 from src.agent_validation_docker.validation_docker import valider_dockerisation
+from src.agent_securite.securite import controler_securite
 from src.agent_e2e.e2e import (
     generer_tests_e2e, executer_tests_e2e, dossier_e2e, lire_tests_e2e, restaurer_tests_e2e,
     cause_de_l_echec, consignes_de_correction, corriger_scenarios_e2e, destinataire, destinataires,
@@ -36,7 +39,6 @@ from src.agent_e2e.e2e import (
 )
 from src.common.schemas import SortieAgentE2E, RapportE2E, EchecE2E, EssaiE2E
 from src.agent_orchestrateur.etat import EtatPipeline, MAX_TENTATIVES
-from src.agent_orchestrateur.routage import ordre_tests
 from src.agent_orchestrateur import modification as modif
 
 logger = configurer_logging()
@@ -137,12 +139,10 @@ def noeud_architect(etat: EtatPipeline) -> dict:
 
 @_proteger("test_agent")
 def noeud_test_agent(etat: EtatPipeline) -> dict:
-    apres_le_code = ordre_tests(etat) == "apres"
-    logger.info("[3/9] Test Agent : demarrage (plan de test et tests ecrits %s le code)",
-                "apres" if apres_le_code else "avant")
+    logger.info("[3/9] Test Agent : demarrage (plan de test et tests ecrits avant le code)")
     texte_modif = modif.bloc_modification(etat, etat["dossier_backend"])
     plan = generer_plan_et_tests(etat["user_stories"], etat["dossier_backend"], architecture=etat.get("architecture"),
-                                 besoin=etat.get("besoin"), code_existe=apres_le_code,
+                                 besoin=etat.get("besoin"),
                                  **({"modification": texte_modif} if texte_modif else {}))
     if texte_modif and etat.get("plan_tests_avant"):
         # Les anciens cas des user stories non touchees, plus ceux des user stories touchees
@@ -156,7 +156,7 @@ def noeud_test_agent(etat: EtatPipeline) -> dict:
 def noeud_developer(etat: EtatPipeline) -> dict:
     logger.info("[4/9] Developer Agent : demarrage")
     sortie_dev = generer_code(etat["user_stories"], etat["dossier_backend"], architecture=etat["architecture"],
-                              besoin=etat.get("besoin"), tests_avant=ordre_tests(etat) == "avant",
+                              besoin=etat.get("besoin"),
                               **_modification(etat, etat["dossier_backend"]))
     logger.info("[4/9] Developer Agent : OK (%d fichiers generes)", len(sortie_dev.fichiers_generes))
     return {"sortie_dev": sortie_dev}
@@ -169,14 +169,27 @@ def noeud_qa_backend(etat: EtatPipeline) -> dict:
     # Les tests appartiennent au Test Agent : si un autre agent les a modifies,
     # supprimes ou en a ajoute, on remet les originaux avant de les lancer.
     touches = restaurer_tests(etat["dossier_backend"], etat["tests_originaux"]) if etat.get("tests_originaux") else []
-    # Experience « sans Test Agent » : aucun test de l'API, on verifie seulement que l'API se charge
-    sans_tests = ordre_tests(etat) == "sans"
-    rapport = verifier_demarrage(etat["dossier_backend"]) if sans_tests else lancer_tests(etat["dossier_backend"])
+    # Imports inutiles retires sans IA (ruff --fix) : les tests passent ensuite sur le code nettoye
+    retires = retirer_imports_inutiles(etat["dossier_backend"])
+    rapport = lancer_tests(etat["dossier_backend"])
     if touches:
         logger.warning("[5/9] QA Agent backend : tests modifies par la correction, originaux restaures : %s", touches)
         rapport = rapport.model_copy(update={"succes": False, "erreurs": rapport.erreurs + [
             f"Les fichiers de tests ont ete modifies ({', '.join(touches)}) : ils ont ete restaures. "
             "Ne touche pas aux tests, corrige uniquement le code de l'application."]})
+    # Controles du code, sans IA : erreurs, code inutile, securite, architecture, user stories
+    controles, bloquants, avertissements = controler_code(
+        etat["dossier_backend"], etat.get("architecture"), etat.get("user_stories"),
+        etat.get("plan_tests"), retires)
+    total = rapport.tests_passes + rapport.tests_echoues
+    premier = ControleQA(nom="Tests pytest et couverture", resultat="ok" if rapport.succes else "echec",
+                         detail=f"{rapport.tests_passes} réussi(s), {rapport.tests_echoues} échec(s) sur {total} · "
+                                f"couverture {rapport.couverture_pct:.0f} %", si_echec="Developer")
+    rapport = rapport.model_copy(update={
+        "controles": [premier] + controles, "avertissements": avertissements,
+        "erreurs": rapport.erreurs + bloquants, "succes": rapport.succes and not bloquants})
+    if bloquants:
+        logger.warning("[5/9] QA Agent backend : controles du code en echec : %s", bloquants)
     if rapport.succes:
         logger.info("[5/9] QA Agent backend : OK (%d tests passes, couverture %.1f%%)",
                     rapport.tests_passes, rapport.couverture_pct)
@@ -265,6 +278,85 @@ def noeud_correction_docker(etat: EtatPipeline) -> dict:
     return {"rapport_dockerisation": sortie}
 
 
+@_proteger("securite")
+def noeud_securite(etat: EtatPipeline) -> dict:
+    tentative = etat.get("tentative_securite", 0) + 1
+    logger.info("Agent Securite : tentative %d/%d", tentative, MAX_TENTATIVES)
+    # Mode mixte : au dernier essai, une remarque sure qui revient passe « a decider » (pas d'abandon)
+    decide = bool(etat.get("securite_decidee"))
+    rapport = controler_securite(etat["dossier_backend"], etat["dossier_docker"], etat.get("regressions_securite"),
+                                 etat.get("user_stories"), corriger_seul=tentative < MAX_TENTATIVES,
+                                 relire=not decide)
+    precedent = etat.get("rapport_securite") if tentative > 1 else None
+    if decide and precedent is not None:
+        # Apres tes choix : pas de nouvelle relecture par Claude, ses remarques et tes decisions restent
+        revue = [c for c in precedent.controles if "(IA)" in c.nom]
+        rapport = rapport.model_copy(update={
+            "controles": rapport.controles + revue, "remarques": precedent.remarques,
+            "corrigees_auto": precedent.corrigees_auto,
+            "avertissements": rapport.avertissements + [a for a in precedent.avertissements if a.startswith("Revue IA")]})
+    elif precedent is not None:
+        # Les remarques envoyees automatiquement a l'essai d'avant restent dans le rapport
+        envoyees = [r for r in getattr(precedent, "remarques", None) or [] if r.auto]
+        deja = list(getattr(precedent, "corrigees_auto", None) or [])
+        nouvelles = [r.model_copy(update={"id": f"A{len(deja) + i}", "decision": "envoyee",
+                                          "note_decision": f"automatiquement, essai {tentative - 1}"})
+                     for i, r in enumerate(envoyees, 1)]
+        rapport = rapport.model_copy(update={"corrigees_auto": deja + nouvelles})
+    if rapport.succes:
+        logger.info("Agent Securite : OK (%d avertissement(s))", len(rapport.avertissements))
+    return {"rapport_securite": rapport, "tentative_securite": tentative, "etape": "securite",
+            "regressions_securite": []}
+
+
+@_proteger("correction_securite")
+def noeud_correction_securite(etat: EtatPipeline) -> dict:
+    """Chaque probleme part vers l'agent qui a ecrit le fichier. Apres une correction du code,
+    les tests du backend et le QA frontend doivent toujours passer."""
+    rapport = etat["rapport_securite"]
+    logger.warning("Agent Securite : echec tentative %d — correction en cours — %s",
+                   etat["tentative_securite"], rapport.erreurs)
+    maj = {}
+    corrections = rapport.corrections or {}
+    if corrections.get("Developer"):
+        maj["sortie_dev"] = appliquer_corrections(corrections["Developer"], etat["dossier_backend"])
+    if corrections.get("Frontend"):
+        maj["sortie_frontend"] = appliquer_corrections_frontend(corrections["Frontend"], etat["dossier_frontend"])
+    if corrections.get("Dockerization"):
+        maj["rapport_dockerisation"] = appliquer_corrections_dockerisation(corrections["Dockerization"],
+                                                                           etat["dossier_docker"])
+        nommer_projet_compose(etat["dossier_docker"], etat["id_run"])
+    if corrections.get("Developer") or corrections.get("Frontend"):
+        maj["regressions_securite"] = [e.message for e in _controles_apres_correction(etat, maj)]
+    return maj
+
+
+def noeud_decision_securite(etat: EtatPipeline) -> dict:
+    """Le graphe s'arrete AVANT ce noeud (interrupt_before) : il tourne apres tes choix, faits
+    dans « Run en cours ». Les remarques envoyees partent a l'agent de leur fichier."""
+    from src.agent_securite.securite import agent_du_fichier
+    from src.agent_securite.decisions import consigne
+    choix = etat.get("choix_securite") or {}
+    rapport = etat["rapport_securite"]
+    remarques, corrections = [], {}
+    for r in rapport.remarques:
+        c = choix.get(r.id) or {}
+        if r.auto or r.decision or c.get("decision") not in ("envoyee", "ignoree"):
+            remarques.append(r)
+            continue
+        if c["decision"] == "envoyee":
+            note = "choisie par toi, corrigée avant l'Agent E2E"
+            corrections.setdefault(agent_du_fichier(f"backend/{r.fichier}"), []).append(consigne(r))
+        else:
+            note = c.get("note") or "ignorée pendant la pause"
+        remarques.append(r.model_copy(update={"decision": c["decision"], "note_decision": note}))
+    logger.info("Agent Securite : decisions — %d envoyee(s), %d ignoree(s)",
+                sum(1 for c in choix.values() if c.get("decision") == "envoyee"),
+                sum(1 for c in choix.values() if c.get("decision") == "ignoree"))
+    return {"securite_decidee": True, "rapport_securite": rapport.model_copy(update={
+        "remarques": remarques, "corrections": corrections, "erreurs": [e for l in corrections.values() for e in l]})}
+
+
 def e2e_actif() -> bool:
     """Tests E2E actives (par defaut). E2E_ACTIF=0 dans .env pour les desactiver."""
     return os.environ.get("E2E_ACTIF", "1").strip().lower() not in ("0", "non", "false", "no")
@@ -309,15 +401,9 @@ def _controles_apres_correction(etat: EtatPipeline, maj: dict) -> list[EchecE2E]
     echecs = []
     if etat.get("tests_originaux"):
         restaurer_tests(etat["dossier_backend"], etat["tests_originaux"])
-    # Experience « sans Test Agent » : pas de tests, on verifie seulement que l'API se charge
-    sans_tests = ordre_tests(etat) == "sans"
-    qa = verifier_demarrage(etat["dossier_backend"]) if sans_tests else lancer_tests(etat["dossier_backend"])
+    qa = lancer_tests(etat["dossier_backend"])
     maj["rapport_backend"] = qa
-    if not qa.succes and sans_tests:
-        echecs.append(EchecE2E(id="chargement de l'API", type="api", test="backend/", cause="application",
-                               message="L'API ne se charge plus apres la correction :\n"
-                                       + "\n".join(qa.erreurs)[-1500:]))
-    elif not qa.succes:
+    if not qa.succes:
         echecs.append(EchecE2E(id="tests unitaires", type="api", test="backend/tests/", cause="application",
                                message="Les tests unitaires du backend ne passent plus apres la correction :\n"
                                        + "\n".join(qa.erreurs)[-1500:]))
@@ -427,6 +513,7 @@ _RAPPORTS_PAR_ETAPE = {
     "backend": ("rapport_backend", "tentative_backend"),
     "frontend": ("rapport_frontend", "tentative_frontend"),
     "docker": ("rapport_validation_docker", "tentative_docker"),
+    "securite": ("rapport_securite", "tentative_securite"),
     "e2e": ("rapport_e2e", "tentative_e2e"),
 }
 

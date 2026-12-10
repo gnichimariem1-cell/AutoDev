@@ -29,3 +29,128 @@
   - **Pendant une correction des Tests E2E, n'ajoute aucune nouvelle dependance externe (commande comme claude, service, paquet systeme).**
   Pourquoi : la Dockerization et la Validation Docker ne sont pas rejouées ; la dépendance manquerait dans l'image.
   Origine : GenieLab Hub, plan B claude -p ajouté pendant la correction d'E16, absent de l'image.
+
+## Standards GENIELab : réutilisation et qualité du code
+
+- **Avant d'ecrire une fonction, reutilise ce qui existe : le code du projet, la bibliotheque standard de Python, les dependances deja installees. N'ajoute une dependance que si rien d'existant ne convient.**
+  Pourquoi : un code en double se corrige deux fois ; chaque dépendance ajoutée est un risque de plus.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : une dépendance ajoutée passe par pip-audit (Sécurité) ; le reste attend la revue prévue.
+
+- **Une seule responsabilite par fichier, classe et fonction. Fonctions courtes, retours anticipes plutot que des if imbriques, noms complets avec l'unite si besoin (duree_minutes).**
+  Pourquoi : un code qui fait une seule chose se lit, se teste et se corrige plus vite.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **Pas de valeur magique : les nombres et textes qui ont un sens vont dans des constantes en MAJUSCULES (LONGUEUR_MAX_NOM = 50).**
+  Pourquoi : le sens de la valeur est écrit, et elle se change à un seul endroit.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **500 lignes au plus par fichier, lignes vides et commentaires compris. Au-dela, decoupe par responsabilite, sans fichier vide ni fonction artificielle.**
+  Pourquoi : un fichier trop long mélange plusieurs responsabilités.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : le QA Backend compte les lignes ; au-delà de 500, le fichier revient au Developer.
+
+- **Ne reformate pas et ne modifie pas du code sans rapport avec la tache, surtout pendant une correction.**
+  Pourquoi : une correction doit rester petite et facile à relire.
+  Origine : standards de programmation GENIELab, partie 1.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+## Standards GENIELab : architecture et contrats
+
+- **Un domaine n'importe d'un autre domaine que son service.py ou son schemas.py, jamais son models.py ni un autre fichier interne.**
+  Pourquoi : le domaine appelé peut changer son intérieur sans casser les autres, tant que son contrat reste le même.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : le QA Backend lit les import ; une frontière franchie revient au Developer.
+
+- **Aucun import circulaire (A importe B qui importe A).**
+  Pourquoi : l'application peut refuser de démarrer, et le code devient impossible à découper.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : le QA Backend lit les import ; un import circulaire revient au Developer.
+
+- **Un type (schema, modele) est defini a un seul endroit ; ailleurs on l'importe, on ne le recopie pas.**
+  Pourquoi : deux copies d'un même type finissent toujours par diverger.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **Avant de changer une fonction d'un service.py, adapte tous les domaines qui l'appellent.**
+  Pourquoi : un contrat modifié d'un seul côté casse les autres domaines.
+  Origine : standards de programmation GENIELab, partie 2.
+  Contrôle : les tests pytest le montrent s'ils échouent ; le reste attend la revue prévue.
+
+## Standards GENIELab : backend
+
+- **Une route (routes.py) ne fait que le transport : elle recoit la requete, appelle le service et renvoie la reponse. Les regles metier et les acces a la base vont dans service.py.**
+  Pourquoi : une règle métier dans une route ne peut pas être réutilisée ni testée seule.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend lit les fichiers de routes ; une requête à la base écrite dans une route revient au Developer.
+
+- **Schemas d'entree et de sortie separes quand ils different (ex : ReservationCreation et ReservationLecture), dans le schemas.py du domaine.**
+  Pourquoi : on n'expose pas par erreur un champ interne (mot de passe, identifiant technique) dans une réponse.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **La session de base de donnees arrive par Depends(get_db). Une route ne cree jamais sa propre connexion (SessionLocal(), create_engine) ; pas de variable globale modifiable.**
+  Pourquoi : une connexion créée dans chaque route n'est jamais fermée proprement et ne peut pas être remplacée dans les tests.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend lit les fichiers de routes ; une connexion créée dans une route revient au Developer.
+
+- **La configuration est lue a un seul endroit, app/core/config.py ; la gestion des erreurs et les middlewares sont dans app/core/.**
+  Pourquoi : une variable d'environnement lue à dix endroits ne se change pas en un seul.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend signale un os.getenv lu ailleurs que dans app/core/ (avertissement).
+
+## Standards GENIELab : Python, commentaires et erreurs
+
+- **Nommage Python : fichiers, fonctions et variables en snake_case, classes en PascalCase, constantes en MAJUSCULES ; noms complets.**
+  Pourquoi : tout le monde lit le code de la même façon.
+  Origine : standards de programmation GENIELab, partie 8.
+  Contrôle : le QA Backend avec ruff (famille N) ; signalé.
+
+- **Une docstring dans chaque classe et chaque fonction publique : role, parametres, valeur retournee, erreurs utiles.**
+  Pourquoi : l'appelant sait ce que fait la fonction sans lire son code.
+  Origine : standards de programmation GENIELab, partie 8.
+  Contrôle : le QA Backend avec ruff (D101, D102, D103) signale les docstrings absentes ; leur contenu : revue.
+
+- **4 espaces d'indentation, 120 caracteres au plus par ligne, PEP 8 pour le reste.**
+  Pourquoi : un code au même format se relit et se compare plus facilement.
+  Origine : standards de programmation GENIELab, partie 8.
+  Contrôle : le QA Backend avec ruff (E501, W191) ; signalé.
+
+- **Pas de code mort laisse en commentaire (Git garde l'historique) ; un TODO renvoie a un ticket.**
+  Pourquoi : un vieux code commenté trompe le lecteur ; un TODO sans ticket est oublié.
+  Origine : standards de programmation GENIELab, partie 9.
+  Contrôle : le QA Backend avec ruff (ERA001, TD003) ; signalé.
+
+- **Jamais d'except vide ni d'except: pass : une erreur attendue est traitee, sinon elle remonte ; ne jamais transformer un echec en succes.**
+  Pourquoi : une erreur cachée devient un bug introuvable.
+  Origine : standards de programmation GENIELab, partie 10.
+  Contrôle : le QA Backend avec ruff (E722, S110, S112) ; bloquant → Developer.
+
+- **Chaque appel externe (requests, httpx) a un delai maximal (timeout=...) ; les journaux passent par logging, pas par print.**
+  Pourquoi : sans délai, une application peut rester bloquée pour toujours sur un service qui ne répond pas.
+  Origine : standards de programmation GENIELab, partie 10.
+  Contrôle : le QA Backend avec ruff (S113 bloquant → Developer, T201 signalé).
+
+## Standards GENIELab : données, sécurité et tests
+
+- **Chaque table a une cle primaire ; unicite, champs obligatoires (nullable=False) et cles etrangeres (avec ondelete) suivent les regles metier ; une contrainte en base complete la validation de l'application.**
+  Pourquoi : une règle seulement vérifiée par le code peut être contournée ; la base la garantit.
+  Origine : standards de programmation GENIELab, partie 11.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **Types adaptes : Numeric pour les montants (jamais Float), DateTime(timezone=True) pour les dates et heures.**
+  Pourquoi : un Float arrondit les montants ; une heure sans fuseau devient fausse au changement d'heure.
+  Origine : standards de programmation GENIELab, partie 11.
+  Contrôle : le QA Backend signale un montant en Float et une date sans fuseau (avertissement).
+
+- **Une verification suivie d'une ecriture (ex : creneau libre puis reservation) se fait dans une seule transaction, avec une contrainte en base si possible.**
+  Pourquoi : deux réservations envoyées en même temps ne doivent pas passer toutes les deux.
+  Origine : standards de programmation GENIELab, partie 11.
+  Contrôle : aucun pour l'instant (revue prévue avec l'Agent Revue de code).
+
+- **CORS limite aux origines autorisees : jamais allow_origins=["*"] avec allow_credentials=True ; routes de test ou de debug desactivees en production.**
+  Pourquoi : une API ouverte à tous les sites avec les cookies de l'utilisateur permet de voler sa session.
+  Origine : standards de programmation GENIELab, partie 12.
+  Contrôle : la Sécurité : « CORS limité » ; "*" avec allow_credentials=True revient au Developer, "*" seul est signalé.

@@ -12,13 +12,13 @@ def test_annonce_de_la_relance(agents):
     assert "Gardées, ni refaites ni repayées : Product Owner" in e2e
     assert "version n°" in e2e  # le code sera remis tel qu'avant
     po = app.annonce_relance(id_run, "Product Owner")
-    assert "Tout le run est refait" in po and "11 étape(s) refaite(s), dont 7 appel(s)" in po
+    assert "Tout le run est refait" in po and "12 étape(s) refaite(s), dont 7 appel(s)" in po
     assert app.annonce_relance("", "Tests E2E") == ""
 
 
 def test_relance_demande_confirmation():
     ligne, bouton = app.preparer_relance("run-x", "Developer")
-    assert ligne["visible"] is True and bouton["value"] == "Confirmer : refaire 8 étape(s)"
+    assert ligne["visible"] is True and bouton["value"] == "Confirmer : refaire 9 étape(s)"
     assert app.preparer_relance("run-x", "Product Owner")[1]["variant"] == "stop"
     assert app.preparer_relance("run-x", "La ou il s'est arrete (QA backend)")[1]["value"] == "Confirmer la reprise"
     assert app.preparer_relance("", "Developer")[0]["visible"] is False

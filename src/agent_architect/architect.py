@@ -21,7 +21,9 @@ HTML/CSS/JS. Ne genere AUCUN code : uniquement une proposition d'architecture.
 Reponds UNIQUEMENT avec un JSON valide, sans texte autour, au format exact :
 {
   "stack_technique": ["FastAPI", "PostgreSQL", "SQLAlchemy", "..."],
-  "structure_modules": ["app/main.py - point d'entree FastAPI", "app/models.py - modeles SQLAlchemy", "..."],
+  "structure_modules": ["app/main.py - point d'entree FastAPI", "app/core/db.py - connexion a la base",
+                        "app/reservations/service.py - contrat : reserver, annuler",
+                        "app/reservations/models.py - modeles SQLAlchemy du domaine", "..."],
   "justification": "explication concise des choix ci-dessus, 3-5 phrases"
 }"""
 

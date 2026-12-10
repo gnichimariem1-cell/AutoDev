@@ -61,7 +61,8 @@ def test_barre_succes_complet():
     resultat = {"id_run": "r1", "succes": True, "user_stories": 1, "architecture": 1,
                 "plan_tests": _NS(cas=list(range(37))), "sortie_dev": 1, "rapport_backend": ok,
                 "sortie_frontend": 1, "rapport_frontend": ok, "rapport_dockerisation": 1,
-                "rapport_validation_docker": ok, "plan_e2e": _NS(active=True, scenarios=[1, 2, 3]),
+                "rapport_validation_docker": ok, "rapport_securite": _NS(succes=True, controles=[], avertissements=[]),
+                "plan_e2e": _NS(active=True, scenarios=[1, 2, 3]),
                 "rapport_e2e": _NS(succes=True, docker_disponible=True, reussis=3, total=3)}
     e = _etats(resultat)
     assert all(etat == "ok" for etat, _ in e.values())
@@ -290,3 +291,16 @@ def test_carte_product_owner_annonce_les_questions(monkeypatch):
     en_attente = {"succes": True, "_a_approuver": True, "id_run": "r1", "user_stories": stories}
     assert app._resume_etape("Product Owner", en_attente).endswith(" · 2 question(s) pour toi")
     assert "pour toi" not in app._resume_etape("Product Owner", {"succes": True, "user_stories": stories})
+
+
+def test_barre_securite_run_d_avant_et_echec():
+    """Un run d'avant l'Agent Securite n'affiche pas l'etape en cours ; un echec affiche l'essai."""
+    from src.common.schemas import RapportSecurite, ControleQA
+    ok = _NS(succes=True, tests_passes=1, tests_echoues=0, docker_disponible=True)
+    ancien = {"id_run": "r1", "succes": True, "rapport_validation_docker": ok,
+              "plan_e2e": _NS(active=True, scenarios=[1]), "rapport_e2e": _NS(succes=True, docker_disponible=True, reussis=1, total=1)}
+    assert _etats(ancien)["Sécurité"] == ("attente", "run d'avant l'Agent Sécurité")
+    ko = RapportSecurite(succes=False, erreurs=["x"], controles=[ControleQA(nom="Secrets dans tout le projet", resultat="echec")])
+    en_cours = {"id_run": "r2", "_en_cours": "correction_securite", "rapport_validation_docker": ok,
+                "rapport_securite": ko, "tentative_securite": 1}
+    assert _etats(en_cours)["Sécurité"] == ("en_cours", "correction · tentative 1/3")

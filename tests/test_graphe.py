@@ -59,15 +59,13 @@ def test_structure_du_graphe():
         (n, "echec") for n in [
             "po", "architect", "test_agent", "developer", "correction_backend", "revision_tests", "frontend",
             "correction_frontend", "dockerization", "correction_docker", "generation_e2e", "e2e",
-            "correction_e2e",
+            "correction_e2e", "correction_securite",
         ]
     }
     assert {
         ("__start__", "po"), ("po", "architect"), ("architect", "test_agent"),
         ("po", "approbation"), ("approbation", "architect"), ("approbation", "po"),
         ("test_agent", "developer"), ("developer", "qa_backend"),
-        # experience sur l'ordre des tests : Test Agent apres le Developer, ou sans Test Agent
-        ("architect", "developer"), ("developer", "test_agent"), ("test_agent", "qa_backend"),
         ("qa_backend", "frontend"), ("qa_backend", "correction_backend"), ("qa_backend", "echec"),
         ("qa_backend", "revision_tests"), ("revision_tests", "qa_backend"),
         ("correction_backend", "qa_backend"),
@@ -75,8 +73,12 @@ def test_structure_du_graphe():
         ("qa_frontend", "dockerization"), ("qa_frontend", "correction_frontend"), ("qa_frontend", "echec"),
         ("correction_frontend", "qa_frontend"),
         ("dockerization", "validation_docker"),
-        ("validation_docker", "generation_e2e"), ("validation_docker", "correction_docker"), ("validation_docker", "echec"),
+        ("validation_docker", "securite"), ("validation_docker", "correction_docker"), ("validation_docker", "echec"),
         ("correction_docker", "validation_docker"),
+        ("securite", "generation_e2e"), ("securite", "correction_securite"), ("securite", "echec"),
+        ("correction_securite", "securite"), ("securite", "decision_securite"),
+        ("decision_securite", "correction_securite"), ("decision_securite", "generation_e2e"),
+        ("decision_securite", "echec"),
         ("generation_e2e", "e2e"), ("e2e", "__end__"), ("e2e", "correction_e2e"),
         ("correction_e2e", "e2e"),
         ("echec", "__end__"),
@@ -143,7 +145,7 @@ def test_execution_en_direct_suit_les_noeuds(agents):
 
     assert [noeud for noeud, _ in evenements] == [
         "po", "architect", "test_agent", "developer", "qa_backend", "correction_backend", "qa_backend",
-        "frontend", "qa_frontend", "dockerization", "validation_docker", "generation_e2e", "e2e",
+        "frontend", "qa_frontend", "dockerization", "validation_docker", "securite", "generation_e2e", "e2e",
     ]
     # l'etat s'enrichit au fil des noeuds
     assert "architecture" not in evenements[0][1]

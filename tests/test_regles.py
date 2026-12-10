@@ -82,3 +82,91 @@ def test_product_owner_et_agent_e2e_recoivent_leurs_regles():
         from tests.sorties import BESOIN
         product_owner.generer_user_stories(BESOIN)
     assert "regles/product_owner.md" in demander.call_args.args[0]
+
+
+def test_standards_genielab_partie_1_dans_les_regles():
+    """Standards GENIELab, partie 1 : les agents qui ecrivent du code recoivent la limite de 500 lignes."""
+    for agent in ("developer", "frontend", "test_agent"):
+        texte = regles_de(agent)
+        assert "standards de programmation GENIELab, partie 1" in texte, agent
+        assert "500 lignes au plus" in texte, agent
+    assert "Pas de valeur magique" in regles_de("developer")
+
+
+def test_standards_genielab_partie_2_dans_les_regles():
+    """Standards GENIELab, partie 2 : decoupage par domaine (Architect) et frontieres (Developer)."""
+    architect, developer = regles_de("architect"), regles_de("developer")
+    assert "standards de programmation GENIELab, partie 2" in architect
+    assert "Decoupe le backend par domaine metier" in architect
+    assert "que son service.py ou son schemas.py" in developer and "Aucun import circulaire" in developer
+
+
+@patch("src.agent_architect.architect.subprocess.run", return_value=OK)
+def test_exemple_de_l_architect_par_domaine(mock_run):
+    """L'exemple de la consigne montre des dossiers par domaine, comme la regle le demande."""
+    from src.agent_architect.architect import generer_architecture
+    generer_architecture(USER_STORIES)
+    consigne = _consigne(mock_run)
+    assert "app/reservations/service.py - contrat" in consigne and "app/models.py - modeles" not in consigne
+
+
+def test_standards_genielab_partie_3_dans_les_regles():
+    """Standards GENIELab, partie 3 : routes, services, configuration et tests par domaine."""
+    assert "Une route (routes.py) ne fait que le transport" in regles_de("developer")
+    assert "Depends(get_db)" in regles_de("developer")
+    assert "app/core/ : config.py" in regles_de("architect")
+    assert "Range les tests par domaine" in regles_de("test_agent")
+    for agent in ("developer", "architect", "test_agent"):
+        assert "standards de programmation GENIELab, partie 3" in regles_de(agent), agent
+
+
+def test_standards_genielab_partie_4_dans_les_regles():
+    """Standards GENIELab, partie 4 : appels a l'API regroupes, pages, rafraichissement verifie par l'E2E."""
+    assert "Tous les appels a l'API sont dans js/api/" in regles_de("frontend")
+    assert "frontend/js/api/<domaine>.js" in regles_de("architect")
+    assert "se met a jour sans recharger la page" in regles_de("agent_e2e")
+    for agent in ("frontend", "architect", "agent_e2e"):
+        assert "standards de programmation GENIELab, partie 4" in regles_de(agent), agent
+
+
+def test_standards_genielab_partie_5_dans_les_regles():
+    """Standards GENIELab, partie 5 : interface et accessibilite (Frontend, verifiee par le QA et l'E2E)."""
+    frontend, e2e = regles_de("frontend"), regles_de("agent_e2e")
+    assert 'meta name="viewport"' in frontend and "Un seul titre <h1> par page" in frontend
+    assert "WCAG 2.2 AA" in frontend and "aria-describedby" in frontend
+    assert "a 360 px de large" in e2e and "double-clique" in e2e
+    for agent in ("frontend", "agent_e2e"):
+        assert "standards de programmation GENIELab, partie 5" in regles_de(agent), agent
+
+
+def test_standards_genielab_parties_8_a_10_dans_les_regles():
+    """Standards GENIELab, parties 8 a 10 : nommage, docstrings, commentaires, erreurs cachees, delais."""
+    developer, test_agent = regles_de("developer"), regles_de("test_agent")
+    assert "Nommage Python" in developer and "Jamais d'except vide" in developer and "timeout=" in developer
+    assert "Une docstring dans chaque classe" in developer and "Pas de code mort" in developer
+    assert "Nommage Python" in test_agent and "timeout=" in test_agent
+    assert "standards de programmation GENIELab, partie 10" in developer
+
+
+def test_standards_genielab_parties_11_a_13_dans_les_regles():
+    """Standards GENIELab, parties 11 a 13 : modele de donnees, types, CORS, Arrange-Act-Assert, acces d'autrui."""
+    assert "decris le modele de donnees" in regles_de("architect")
+    developer, test_agent = regles_de("developer"), regles_de("test_agent")
+    assert "Numeric pour les montants" in developer and "allow_credentials=True" in developer
+    assert "Arrange-Act-Assert" in test_agent and "un autre utilisateur ne peut ni la voir" in test_agent
+    assert "standards de programmation GENIELab, partie 13" in test_agent
+
+
+def test_acceptation_par_user_story_dans_les_regles():
+    """Chaque scenario E2E dit quels criteres d'acceptation il verifie."""
+    e2e = regles_de("agent_e2e")
+    assert '"""Criteres : US3-1, US3-2"""' in e2e
+    assert "a partir de 1" in e2e
+    assert "acceptation par user story" in e2e
+
+
+def test_bibliotheques_des_scenarios_e2e_dans_les_regles():
+    """L'Agent E2E n'utilise que les bibliotheques installees, sans masquer un import manquant."""
+    e2e = regles_de("agent_e2e")
+    assert "pytest, httpx, playwright, pypdf" in e2e
+    assert "jamais devenir une AssertionError" in e2e

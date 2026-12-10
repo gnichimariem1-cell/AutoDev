@@ -43,3 +43,41 @@
 
 - **En tete du fichier de scenarios, ecris en commentaire un tableau de couverture : user story → scenarios API et interface.**
   Pourquoi : on voit d'un coup d'œil quelle user story n'est pas couverte.
+
+## Standards GENIELab : frontend
+
+- **Pour chaque action qui cree, modifie ou supprime, un scenario d'interface verifie que la liste affichee se met a jour sans recharger la page.**
+  Pourquoi : c'est la seule façon de vérifier le rafraîchissement : il faut utiliser vraiment la page.
+  Origine : standards de programmation GENIELab, partie 4.
+  Contrôle : les Tests E2E exécutent ce scénario ; un échec revient au Frontend.
+
+## Standards GENIELab : interface et accessibilité
+
+- **Pour chaque page principale, un scenario l'ouvre a 360 px de large (page.set_viewport_size) et verifie qu'il n'y a pas de defilement horizontal (scrollWidth <= clientWidth).**
+  Pourquoi : c'est la taille d'un petit téléphone, exigée par le standard.
+  Origine : standards de programmation GENIELab, partie 5.
+  Contrôle : les Tests E2E ; un échec revient au Frontend.
+
+- **Pour un formulaire qui cree un element, un scenario double-clique sur le bouton d'envoi et verifie qu'un seul element est cree ; pour une suppression, qu'une confirmation est demandee.**
+  Pourquoi : un double clic ne doit jamais créer deux éléments, ni une suppression partir sans confirmation.
+  Origine : standards de programmation GENIELab, partie 5.
+  Contrôle : les Tests E2E ; un échec revient au Frontend.
+
+- **Le scenario des champs obligatoires vides verifie aussi que le message est relie au champ (attribut aria-describedby du champ = id du message).**
+  Pourquoi : le message doit être lu avec le bon champ.
+  Origine : standards de programmation GENIELab, partie 5.
+  Contrôle : les Tests E2E ; un échec revient au Frontend.
+
+## Acceptation par user story
+
+- **Chaque scenario commence par une docstring dont la premiere ligne liste les criteres qu'il verifie, par exemple : """Criteres : US3-1, US3-2""". Le numero du critere est sa place dans la liste criteres_acceptation de la user story, a partir de 1. Chaque critere de chaque user story est verifie par au moins un scenario.**
+  Pourquoi : les Tests E2E relient chaque critère au scénario qui le vérifie et donnent un verdict par user story ; un critère sans scénario est « non testé ».
+  Origine : acceptation par user story, à la place de la vérification à la main.
+  Contrôle : le verdict par user story des Tests E2E ; un critère non testé revient à l'Agent E2E.
+
+## Bibliotheques des scenarios
+
+- **N'importe que les bibliotheques installees : pytest, httpx, playwright, pypdf et la bibliotheque standard de Python. Importe-les en haut du fichier, sans try/except : une bibliotheque manquante ne doit jamais devenir une AssertionError.**
+  Pourquoi : une AssertionError est comptée comme une erreur de l'application, et part au Developer ou au Frontend, qui ne peuvent pas la corriger ; une erreur d'import revient à l'Agent E2E.
+  Origine : un run dont deux scénarios d'export PDF échouaient sur « pypdf absente », envoyés au Developer et au Frontend.
+  Contrôle : le tri des échecs des Tests E2E (une erreur d'import revient à l'Agent E2E).

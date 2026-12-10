@@ -1,11 +1,7 @@
 """Assemblage du graphe LangGraph du pipeline :
 
 START -> po -> architect -> test_agent -> developer -> qa_backend -> frontend -> qa_frontend
-      -> dockerization -> validation_docker -> generation_e2e -> e2e -> END
-
-Experience sur l'ordre des tests (besoin.ordre_tests, onglet « Experience ») :
-"apres" : architect -> developer -> test_agent -> qa_backend ;
-"sans" : architect -> developer -> qa_backend (verification du demarrage seulement).
+      -> dockerization -> validation_docker -> securite -> generation_e2e -> e2e -> END
 
 Apres les tests E2E (router_e2e) : "corriger" vers correction_e2e (qui reboucle sur e2e),
 "fin" vers END : les scenarios encore en echec apres MAX_TENTATIVES ne bloquent pas le run.
@@ -27,9 +23,9 @@ from langgraph.graph import StateGraph, START, END
 from src.agent_orchestrateur.etat import EtatPipeline, MAX_TENTATIVES
 from src.agent_orchestrateur import noeuds
 from src.agent_orchestrateur.routage import (
-    continuer_ou_abandonner, apres_po, apres_approbation, apres_architect, apres_test_agent, apres_developer,
+    continuer_ou_abandonner, apres_po, apres_approbation,
     router_qa_backend, router_qa_frontend, router_validation_docker,
-    router_e2e,
+    router_securite, apres_decision_securite, router_e2e,
 )
 
 # Nombre de noeuds executes dans le pire cas : po, architect, test_agent,
@@ -42,6 +38,8 @@ LIMITE_RECURSION = 7 + 3 * (2 * MAX_TENTATIVES - 1) + 2 * MAX_TENTATIVES + 5
 LIMITE_RECURSION += 2 * MAX_TENTATIVES
 # + l'approbation des user stories
 LIMITE_RECURSION += 2
+# + l'Agent Securite et sa boucle de correction, et la pause « a decider »
+LIMITE_RECURSION += 2 * MAX_TENTATIVES + 3
 
 FICHIER_SCHEMA = Path("docs/pipeline.md")
 
@@ -62,6 +60,9 @@ def construire_graphe(checkpointer=None):
     graphe.add_node("dockerization", noeuds.noeud_dockerization)
     graphe.add_node("validation_docker", noeuds.noeud_validation_docker)
     graphe.add_node("correction_docker", noeuds.noeud_correction_docker)
+    graphe.add_node("securite", noeuds.noeud_securite)
+    graphe.add_node("correction_securite", noeuds.noeud_correction_securite)
+    graphe.add_node("decision_securite", noeuds.noeud_decision_securite)
     graphe.add_node("generation_e2e", noeuds.noeud_generation_e2e)
     graphe.add_node("e2e", noeuds.noeud_e2e)
     graphe.add_node("correction_e2e", noeuds.noeud_correction_e2e)
@@ -79,17 +80,10 @@ def construire_graphe(checkpointer=None):
         "continuer": "architect", "approbation": "approbation", "abandon": "echec",
     })
     graphe.add_conditional_edges("approbation", apres_approbation, {"po": "po", "architect": "architect"})
-    # Ordre normal : Test Agent puis Developer. L'onglet « Experience » peut lancer le
-    # Test Agent apres le Developer, ou pas du tout (besoin.ordre_tests)
-    graphe.add_conditional_edges("architect", apres_architect, {
-        "test_agent": "test_agent", "developer": "developer", "abandon": "echec",
-    })
-    graphe.add_conditional_edges("test_agent", apres_test_agent, {
-        "developer": "developer", "qa_backend": "qa_backend", "abandon": "echec",
-    })
-    graphe.add_conditional_edges("developer", apres_developer, {
-        "qa_backend": "qa_backend", "test_agent": "test_agent", "abandon": "echec",
-    })
+    # Les tests sont toujours ecrits AVANT le code : Test Agent, puis Developer
+    enchainer("architect", "test_agent")
+    enchainer("test_agent", "developer")
+    enchainer("developer", "qa_backend")
 
     graphe.add_conditional_edges("qa_backend", router_qa_backend, {
         "ok": "frontend", "corriger": "correction_backend",
@@ -106,9 +100,20 @@ def construire_graphe(checkpointer=None):
 
     enchainer("dockerization", "validation_docker")
     graphe.add_conditional_edges("validation_docker", router_validation_docker, {
-        "ok": "generation_e2e", "corriger": "correction_docker", "abandon": "echec",
+        "ok": "securite", "corriger": "correction_docker", "abandon": "echec",
     })
     enchainer("correction_docker", "validation_docker")
+
+    # Securite (sans IA) : chaque probleme bloquant repart vers l'agent qui a ecrit le fichier
+    # Remarques de Claude a decider : arret avant « decision_securite » (comme l'approbation)
+    graphe.add_conditional_edges("securite", router_securite, {
+        "ok": "generation_e2e", "corriger": "correction_securite", "decider": "decision_securite",
+        "abandon": "echec",
+    })
+    graphe.add_conditional_edges("decision_securite", apres_decision_securite, {
+        "corriger": "correction_securite", "ok": "generation_e2e", "abandon": "echec",
+    })
+    enchainer("correction_securite", "securite")
 
     enchainer("generation_e2e", "e2e")
     graphe.add_conditional_edges("e2e", router_e2e, {
@@ -118,7 +123,7 @@ def construire_graphe(checkpointer=None):
 
     graphe.add_edge("echec", END)
 
-    return graphe.compile(checkpointer=checkpointer, interrupt_before=["approbation"])
+    return graphe.compile(checkpointer=checkpointer, interrupt_before=["approbation", "decision_securite"])
 
 
 def schema_markdown() -> str:

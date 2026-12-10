@@ -229,6 +229,12 @@ def _extraire_json(texte: str) -> str:
     return texte[debut:fin + 1]
 
 
+def criteres_numerotes(user_stories: SortiePO) -> str:
+    """Chaque critere d'acceptation avec son numero : « US3-2 : ... » (a partir de 1, dans l'ordre)."""
+    return "\n".join(f"- {us.id}-{i} : {critere}" for us in user_stories.user_stories
+                     for i, critere in enumerate(us.criteres_acceptation, start=1))
+
+
 def consigne_e2e(user_stories: SortiePO, demande: str, dossier_backend: str, dossier: str,
                  dossier_frontend: str = "output/frontend") -> str:
     return f"""Tu es un testeur de bout en bout (E2E). L'application ci-dessous est deja ecrite. AutoDev va la
@@ -241,6 +247,9 @@ Demande d'origine du client (les regles metier a verifier) :
 
 User stories :
 {user_stories.model_dump_json(indent=2)}
+
+Criteres d'acceptation numerotes (cite-les dans la docstring de chaque test) :
+{criteres_numerotes(user_stories)}
 
 Code de l'application, a LIRE d'abord :
 - backend dans {dossier_backend}/ : routes, schemas, regles metier et README.md (URL exactes, champs JSON,
@@ -270,6 +279,8 @@ Regles :
 - chaque test cree ses propres donnees (comptes avec `nouvel_email()`), ne depend d'aucun autre test et
   marche dans n'importe quel ordre ;
 - nom de chaque test : `test_E01_...`, `test_E02_...` (numerotation unique sur les deux fichiers) ;
+- premiere ligne de CHAQUE test : sa docstring avec les criteres qu'il verifie, numeros ci-dessus,
+  par exemple `\"\"\"Criteres : US3-1, US3-2\"\"\"` ; chaque critere est cite par au moins un test ;
 - pas de `time.sleep` de plus d'une seconde : `expect(...)` attend tout seul ;
 - chaque assertion a un message clair en francais : ce qui etait attendu et ce qui a ete obtenu
   (par exemple le code HTTP et le debut de la reponse) ;

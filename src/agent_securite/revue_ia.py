@@ -19,6 +19,7 @@ from pathlib import Path
 
 from src.agent_po.product_owner import CLAUDE_BIN, _extraire_json
 from src.common.schemas import ControleQA, RemarqueSecurite
+from src.common.consommation import executer_claude
 
 NOM = "Revue OWASP Top 10 (IA)"
 MAX_CARACTERES = int(os.environ.get("REVUE_SECURITE_MAX_CARACTERES", 120_000))
@@ -99,7 +100,7 @@ def _texte_user_stories(user_stories) -> str:
 
 
 def _demander_claude(prompt: str) -> str:
-    resultat = subprocess.run([CLAUDE_BIN, "-p"], input=prompt, capture_output=True, text=True,
+    resultat = executer_claude([CLAUDE_BIN, "-p"], input=prompt, capture_output=True, text=True,
                               timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),
                               encoding="utf-8", errors="replace")
     if resultat.returncode != 0:

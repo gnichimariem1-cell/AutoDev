@@ -19,6 +19,7 @@ import requests
 
 from src.common.logging_config import configurer_logging
 from src.agent_po.product_owner import generer_user_stories, modifier_user_stories
+from src.common import consommation
 from src.agent_po.analyse_demande import analyse_active, analyser_demande, resume_pour_le_journal
 from src.agent_architect.architect import generer_architecture
 from src.agent_dev.developer import generer_code, appliquer_corrections
@@ -76,7 +77,8 @@ def _proteger(nom_noeud: str, relancer_timeout: bool = True):
         def noeud_protege(etat: EtatPipeline) -> dict:
             for essai in range(1, ESSAIS_AGENT + 1):
                 try:
-                    return noeud(etat)
+                    with consommation.pendant(etat.get("id_run"), nom_noeud):
+                        return noeud(etat)
                 except Exception as e:
                     timeout = isinstance(e, (TimeoutError, subprocess.TimeoutExpired, requests.Timeout))
                     relancable = est_erreur_passagere(e) and (relancer_timeout or not timeout)

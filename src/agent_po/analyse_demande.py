@@ -25,6 +25,7 @@ import unicodedata
 
 from src.common.schemas import AnalyseDemande, BesoinUtilisateur, CHAMPS_SUIVI_BESOIN
 from src.agent_po.product_owner import CLAUDE_BIN, _extraire_json
+from src.common.consommation import executer_claude
 
 # Nombre de signaux de flou a partir duquel les regles refusent de croire l'IA si elle juge « claire »
 SEUIL_SIGNAUX = 2
@@ -122,7 +123,7 @@ def _demander_claude(besoin: BesoinUtilisateur) -> AnalyseDemande:
     modele = os.environ.get("ANALYSE_MODELE", "").strip()
     if modele:
         commande += ["--model", modele]
-    resultat = subprocess.run(
+    resultat = executer_claude(
         commande, input=CONSIGNE.format(demande=_texte_demande(besoin)),
         capture_output=True, text=True, timeout=int(os.environ.get("ANALYSE_TIMEOUT", 300)),
         encoding="utf-8", errors="replace",

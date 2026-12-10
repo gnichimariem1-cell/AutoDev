@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from src.common.schemas import BesoinUtilisateur, SortiePO, UserStory, CHAMPS_SUIVI_BESOIN
 from src.common.regles import bloc_regles
 from src.common.logging_config import configurer_logging
+from src.common.consommation import executer_claude
 
 logger = configurer_logging()
 
@@ -120,7 +121,7 @@ def _extraire_json(texte: str) -> str:
 
 def _demander_claude(prompt: str) -> SortiePO:
     """Envoie la consigne a Claude Code et renvoie les user stories validees."""
-    resultat = subprocess.run(
+    resultat = executer_claude(
         [CLAUDE_BIN, "-p"],
         input=prompt + "\nReponds UNIQUEMENT avec le JSON, sans texte autour.",
         capture_output=True, text=True, timeout=int(os.environ.get("CLAUDE_TIMEOUT", 1200)),

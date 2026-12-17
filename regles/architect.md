@@ -35,6 +35,11 @@
   Origine : standards de programmation GENIELab, partie 3.
   Contrôle : le QA Backend vérifie que chaque fichier annoncé existe.
 
+- **Si des routes demandent un utilisateur connecte, annonce app/core/securite.py (hachage du mot de passe, jeton, et la dependance get_utilisateur_courant). Jamais de dependances.py dans un domaine.**
+  Pourquoi : les routes de tous les domaines ont besoin de l'utilisateur connecté ; un domaine ne peut importer d'un autre que son service.py ou son schemas.py.
+  Origine : standards de programmation GENIELab, partie 3.
+  Contrôle : le QA Backend vérifie que chaque fichier annoncé existe.
+
 ## Standards GENIELab : frontend
 
 - **Annonce le frontend par page et par domaine : frontend/js/pages/<page>.js pour chaque page, frontend/js/api/<domaine>.js pour chaque domaine du backend.**

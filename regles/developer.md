@@ -63,6 +63,7 @@
   Pourquoi : le domaine appelé peut changer son intérieur sans casser les autres, tant que son contrat reste le même.
   Origine : standards de programmation GENIELab, partie 2.
   Contrôle : le QA Backend lit les import ; une frontière franchie revient au Developer.
+  Exemple : la dependance de l'utilisateur connecte (get_utilisateur_courant) va dans app/core/securite.py, pas dans app/utilisateurs/ ; garde le chemin annonce par l'Architect.
 
 - **Aucun import circulaire (A importe B qui importe A).**
   Pourquoi : l'application peut refuser de démarrer, et le code devient impossible à découper.

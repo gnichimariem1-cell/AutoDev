@@ -110,6 +110,14 @@ def test_exemple_de_l_architect_par_domaine(mock_run):
     assert "app/reservations/service.py - contrat" in consigne and "app/models.py - modeles" not in consigne
 
 
+def test_dependance_utilisateur_connecte_dans_app_core():
+    """Run FR-01 du 17/12 en ECHEC : app/utilisateurs/dependances.py annonce par l'Architect,
+    mais interdit par la frontiere entre domaines. La dependance va dans app/core/securite.py."""
+    assert "app/core/securite.py" in regles_de("architect")
+    assert "Jamais de dependances.py dans un domaine" in regles_de("architect")
+    assert "app/core/securite.py" in regles_de("developer")
+
+
 def test_standards_genielab_partie_3_dans_les_regles():
     """Standards GENIELab, partie 3 : routes, services, configuration et tests par domaine."""
     assert "Une route (routes.py) ne fait que le transport" in regles_de("developer")

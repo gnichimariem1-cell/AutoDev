@@ -16,6 +16,11 @@
 
 - **Ne cree ni Dockerfile ni configuration de serveur : c'est le travail de la Dockerization.**
 
+- **Ne lance aucun serveur ni programme en arriere-plan (python -m http.server, npm run dev, uvicorn, `&`, nohup) : pour verifier une page, lis le fichier ; la Validation Docker et les Tests E2E demarrent l'application eux-memes.**
+  Pourquoi : un serveur oublié tourne dans le conteneur d'AutoDev et prend un port dont les Tests E2E ont besoin.
+  Origine : issue #8, run Assistant AutoDev du 19/12/2026 (`python3 -m http.server 8080` laissé par le Frontend, Tests E2E en PLANTAGE).
+  Contrôle : AutoDev arrête après chaque agent les programmes qu'il a laissés (src/common/processus.py).
+
 ## Standards GENIELab : réutilisation et qualité du code
 
 - **Avant d'ecrire une fonction, reutilise ce qui existe : le code du projet, la bibliotheque standard du navigateur, les dependances deja installees. N'ajoute une dependance que si rien d'existant ne convient.**

@@ -30,6 +30,8 @@ import threading
 import time
 from pathlib import Path
 
+from src.common.processus import executer_en_groupe
+
 logger = logging.getLogger(__name__)
 
 DOSSIER_TOKENS = Path("logs") / "tokens"
@@ -108,9 +110,9 @@ def enregistrer(reponse: dict, limites: dict | None = None) -> None:
 def executer_claude(commande: list[str], **options) -> subprocess.CompletedProcess:
     """subprocess.run(commande, **options) pour un appel `claude -p`, avec la consommation comptee.
     stdout contient le texte de la reponse, comme sans --output-format."""
-    # options (dont check) : celles de l'appelant, comme pour subprocess.run
-    resultat = subprocess.run([*commande, "--output-format", "stream-json", "--verbose"],  # noqa: PLW1510
-                              **options)
+    # options (dont check) : celles de l'appelant, comme pour subprocess.run.
+    # L'agent tourne dans son propre groupe de processus : rien de ce qu'il lance ne lui survit (issue #8).
+    resultat = executer_en_groupe([*commande, "--output-format", "stream-json", "--verbose"], **options)
     reponse, limites = _lire_reponse(resultat.stdout)
     if reponse is None:
         return resultat  # pas la sortie JSON de Claude Code (ex. message d'erreur brut) : rendue telle quelle

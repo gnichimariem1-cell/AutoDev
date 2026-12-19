@@ -372,7 +372,11 @@ def demarrer_relais(hote: str, ports: list[int]) -> list[_Relais]:
         return []
     relais = []
     for port in ports:
-        serveur = _Relais(port, hote, port)
+        try:
+            serveur = _Relais(port, hote, port)
+        except OSError:
+            arreter_relais(relais)  # sinon les relais deja ouverts gardent leur port (issue #8)
+            raise
         threading.Thread(target=serveur.serve_forever, daemon=True).start()
         relais.append(serveur)
     return relais
@@ -610,7 +614,12 @@ def executer_tests_e2e(dossier_docker: str = "output", dossier: str | None = Non
             if probleme:
                 return echec(f"l'application ne repond pas sur le port {port} ({probleme}).")
         # Le navigateur et les scenarios utilisent localhost, comme un vrai utilisateur
-        relais = demarrer_relais(vd.HOTE_VALIDATION, [port_api, port_front])
+        try:
+            relais = demarrer_relais(vd.HOTE_VALIDATION, [port_api, port_front])
+        except OSError as e:
+            return echec(f"port {port_api} ou {port_front} deja pris dans le conteneur d'AutoDev ({e}) : "
+                         "un programme y tourne encore (par exemple un serveur lance par un agent). "
+                         "Redemarrer AutoDev puis relancer a partir de Tests E2E.", environnement=True)
         avec_interface = any("test_interface" in Path(f).name for f in fichiers)
         rapport = lancer_scenarios(fichiers, dossier, f"http://localhost:{port_api}",
                                    str(Path(dossier_docker, ".env").resolve()), f"http://localhost:{port_front}",

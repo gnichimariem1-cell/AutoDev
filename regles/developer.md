@@ -14,6 +14,11 @@
   Origine : Assistant d'équipe, Claude Docs restait accessible au chatbot. Trouvé en test manuel.
   Contrôle : le QA Backend vérifie l'appel et renvoie l'erreur au Developer.
 
+- **Ne lance aucun serveur ni programme en arriere-plan (python -m http.server, npm run dev, uvicorn, `&`, nohup) : pour verifier le code, lance les tests (pytest), qui s'arretent seuls ; la Validation Docker et les Tests E2E demarrent l'application eux-memes.**
+  Pourquoi : un serveur oublié tourne dans le conteneur d'AutoDev et prend un port dont les Tests E2E ont besoin.
+  Origine : issue #8, run Assistant AutoDev du 19/12/2026 (`python3 -m http.server 8080` laissé par le Frontend ; même risque pour le Developer, qui a aussi Bash, Tests E2E en PLANTAGE).
+  Contrôle : AutoDev arrête après chaque agent les programmes qu'il a laissés (src/common/processus.py).
+
 - **Aucun secret en dur dans le code : mots de passe, cles et adresses de base lus dans les variables d'environnement.**
   Pourquoi : le code part sur GitHub, le .env jamais.
 - **Une cle ou un service externe absent (cle API, connecteur non configure) donne une erreur 503 qui nomme ce qui manque (ex : « Assistant indisponible : clé API non configurée ») ; ne remplace jamais ce message par un message generique.**

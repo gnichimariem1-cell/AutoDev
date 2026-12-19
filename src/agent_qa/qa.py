@@ -1,6 +1,8 @@
+import hashlib
 import os
 import re
 import subprocess
+import sys
 import json
 import shutil
 from pathlib import Path
@@ -25,25 +27,45 @@ def _env_sans_ros() -> dict:
     return env
 
 
-def _installer_dependances(dossier_code: str, env: dict) -> None:
-    requirements = os.path.join(dossier_code, "requirements.txt")
-    if os.path.exists(requirements):
-        resultat_install = subprocess.run(
-            ["pip", "install", "-r", requirements],
-            capture_output=True, text=True, env=env,
-        )
-        if resultat_install.returncode != 0:
-            raise RuntimeError(
-                "Echec de l'installation des dependances du backend genere "
-                f"({requirements}).\n"
-                f"stdout : {resultat_install.stdout[-2000:]}\n"
-                f"stderr : {resultat_install.stderr[-2000:]}"
-            )
+# Environnements des projets generes, hors de output/ (ni dans le zip ni dans git) : un par
+# contenu de requirements.txt, garde d'un essai a l'autre pour ne pas tout reinstaller.
+DOSSIER_VENVS = Path(os.environ.get("QA_VENVS", "checkpoints/venvs_qa"))
+
+
+def _python_du_venv(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _installer_dependances(dossier_code: str, env: dict) -> str:
+    """Installe les dependances du backend genere dans un environnement a lui et renvoie
+    le Python a utiliser pour pytest. Jamais dans l'environnement d'AutoDev (issue #6 :
+    fastapi et starlette d'AutoDev retrogrades, interface cassee au redemarrage).
+    L'environnement voit les paquets d'AutoDev (pytest et ses plugins), mais les versions
+    demandees par le projet s'installent chez lui et passent devant."""
+    requirements = Path(dossier_code, "requirements.txt")
+    if not requirements.exists():
+        return sys.executable
+    empreinte = hashlib.sha256(requirements.read_bytes()).hexdigest()[:16]
+    venv = (DOSSIER_VENVS / empreinte).resolve()
+    python = _python_du_venv(venv)
+    if not (venv / ".installe").exists():
+        etapes = [([sys.executable, "-m", "venv", "--clear", "--system-site-packages", str(venv)], "creation"),
+                  ([str(python), "-m", "pip", "install", "-r", str(requirements)], "installation")]
+        for commande, quoi in etapes:
+            resultat = subprocess.run(commande, capture_output=True, text=True, env=env)
+            if resultat.returncode != 0:
+                raise RuntimeError(
+                    f"Echec de l'{quoi} de l'environnement des dependances du backend genere ({requirements}).\n"
+                    f"stdout : {resultat.stdout[-2000:]}\n"
+                    f"stderr : {resultat.stderr[-2000:]}"
+                )
+        (venv / ".installe").write_text(requirements.read_text(encoding="utf-8", errors="replace"), encoding="utf-8")
+    return str(python)
 
 
 def lancer_tests(dossier_code: str) -> RapportQA:
     env = _env_sans_ros()
-    _installer_dependances(dossier_code, env)
+    python = _installer_dependances(dossier_code, env)
 
     # Le backend genere importe ses modules depuis sa racine (ex : `from app.main import app`)
     env["PYTHONPATH"] = os.pathsep.join(
@@ -55,7 +77,7 @@ def lancer_tests(dossier_code: str) -> RapportQA:
             os.remove(ancien)
 
     resultat = subprocess.run(
-        ["pytest", dossier_code, "--cov", dossier_code,
+        [python, "-m", "pytest", dossier_code, "--cov", dossier_code,
          "--cov-report=json", "--json-report", "--json-report-file=rapport_pytest.json"],
         capture_output=True, text=True, env=env,
     )

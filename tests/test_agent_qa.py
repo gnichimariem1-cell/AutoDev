@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 from unittest.mock import patch, MagicMock
@@ -23,7 +24,7 @@ def test_lancer_tests_calcule_le_rapport(mock_run, tmp_path, monkeypatch):
 def _faux_pytest(tmp_path, rapport, couverture=50.0):
     """Simule pytest : ecrit les rapports au moment de l'appel (comme le vrai pytest)."""
     def executer(commande, **kwargs):
-        if commande[0] == "pytest":
+        if commande[0] == "pytest" or commande[1:3] == ["-m", "pytest"]:
             (tmp_path / "rapport_pytest.json").write_text(json.dumps(rapport))
             (tmp_path / "coverage.json").write_text(
                 json.dumps({"totals": {"percent_covered": couverture}}))
@@ -116,7 +117,7 @@ def test_erreur_de_collecte_sans_coverage_est_un_echec(mock_run, tmp_path, monke
     monkeypatch.chdir(tmp_path)
 
     def pytest_interrompu(commande, **kwargs):
-        if commande[0] == "pytest":
+        if commande[0] == "pytest" or commande[1:3] == ["-m", "pytest"]:
             (tmp_path / "rapport_pytest.json").write_text(json.dumps({
                 "summary": {"error": 1, "total": 0, "collected": 0},
                 "tests": [],
@@ -246,3 +247,64 @@ def test_carte_qa_front_avec_controles():
     blocs = {titre: html for _, titre, _, html in app._blocs_par_etape(resultat)}
     assert "bloque → Frontend" in blocs["Contrôles"] and "signalé" in blocs["Contrôles"]
     assert "Fichiers lus" in blocs and "Avertissements (ne bloquent pas le run)" not in blocs
+
+
+# --- Issue #6 : les dependances du backend genere ne vont jamais dans l'environnement d'AutoDev ---
+
+def _faux_venv(appels):
+    """Simule venv, pip et pytest ; cree le dossier de l'environnement comme le vrai venv."""
+    def executer(commande, **kwargs):
+        appels.append(commande)
+        if commande[1:3] == ["-m", "venv"]:
+            Path(commande[-1]).mkdir(parents=True, exist_ok=True)
+        return MagicMock(returncode=0, stdout="", stderr="")
+    return executer
+
+
+@patch("src.agent_qa.qa.subprocess.run")
+def test_dependances_installees_dans_un_venv_a_part(mock_run, tmp_path, monkeypatch):
+    import sys
+    from src.agent_qa import qa
+    monkeypatch.setattr(qa, "DOSSIER_VENVS", tmp_path / "venvs")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "requirements.txt").write_text("fastapi==0.110.0\n")
+    appels = []
+    mock_run.side_effect = _faux_venv(appels)
+    python = qa._installer_dependances(str(tmp_path / "backend"), {})
+    creation, installation = appels
+    assert creation[:3] == [sys.executable, "-m", "venv"] and "--system-site-packages" in creation
+    assert installation[0] == python and installation[1:4] == ["-m", "pip", "install"]
+    assert python != sys.executable and str(tmp_path / "venvs") in python
+    assert not any(c[0] == "pip" or (c[0] == sys.executable and "pip" in c) for c in appels)
+    # meme requirements.txt : rien de reinstalle au 2e essai
+    appels.clear()
+    assert qa._installer_dependances(str(tmp_path / "backend"), {}) == python and appels == []
+    # requirements.txt change : nouvel environnement
+    (tmp_path / "backend" / "requirements.txt").write_text("fastapi==0.111.0\n")
+    assert qa._installer_dependances(str(tmp_path / "backend"), {}) != python
+
+
+@patch("src.agent_qa.qa.subprocess.run")
+def test_pytest_lance_avec_le_python_du_venv(mock_run, tmp_path, monkeypatch):
+    from src.agent_qa import qa
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(qa, "DOSSIER_VENVS", tmp_path / "venvs")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "requirements.txt").write_text("fastapi\n")
+    appels = []
+    faux_venv, faux_pytest = _faux_venv(appels), _faux_pytest(tmp_path, {
+        "summary": {"passed": 1, "total": 1, "collected": 1}, "tests": [], "collectors": []})
+    mock_run.side_effect = lambda c, **k: (faux_venv(c, **k), faux_pytest(c, **k))[1]
+    qa.lancer_tests(str(tmp_path / "backend"))
+    pytest_appel = appels[-1]
+    assert pytest_appel[1:3] == ["-m", "pytest"] and str(tmp_path / "venvs") in pytest_appel[0]
+
+
+def test_echec_d_installation_nomme_le_fichier(tmp_path, monkeypatch):
+    from src.agent_qa import qa
+    monkeypatch.setattr(qa, "DOSSIER_VENVS", tmp_path / "venvs")
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "requirements.txt").write_text("x\n")
+    with patch("src.agent_qa.qa.subprocess.run", return_value=MagicMock(returncode=1, stdout="", stderr="boom")):
+        with pytest.raises(RuntimeError, match="requirements.txt"):
+            qa._installer_dependances(str(tmp_path / "backend"), {})

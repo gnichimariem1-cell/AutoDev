@@ -353,6 +353,10 @@ def remettre_code_avant(id_run: str, sauvegarde) -> str:
     if version is None:
         logger.info("Aucune version du code enregistree avant cette etape : output/ n'est pas remis en arriere.")
         return "aucune version"
+    modifies = instantanes.modifies_a_la_main(dossier, id_run)
+    if modifies:
+        logger.warning("%s fichier(s) modifie(s) depuis la derniere version vont etre remplaces (gardes dans la "
+                       "version « avant le rejeu ») : %s", len(modifies), ", ".join(modifies))
     instantanes.enregistrer(dossier, id_run, "avant_rejeu", libelle="avant le rejeu")
     resultat = instantanes.restaurer(dossier, id_run, version["n"])
     logger.info("Code remis a la version n° %s (apres '%s') : %s fichier(s) reecrit(s), %s efface(s)",

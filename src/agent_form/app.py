@@ -30,7 +30,8 @@ from src.agent_orchestrateur.orchestrateur import (
     preparer_approbation, en_attente_d_approbation, en_attente_de_decision, preparer_decision_securite, demander_arret, annuler_arret, arret_demande, arret_cible, versions_du_code,
     restaurer_version,
 )
-from src.agent_orchestrateur.instantanes import resume as resume_version, version_du_checkpoint, lire_versions
+from src.agent_orchestrateur.instantanes import (resume as resume_version, version_du_checkpoint, lire_versions,
+                                                 modifies_a_la_main)
 from src.agent_orchestrateur.titres import titre_affiche
 from src.agent_orchestrateur import modification as modif
 from src.agent_orchestrateur import approbation as appro
@@ -3107,6 +3108,9 @@ def _etapes_refaites(choix) -> list[str]:
     return etapes[etapes.index(choix):] if choix in etapes else []
 
 
+MAX_FICHIERS_ANNONCES = 8  # au-dela, « … » : la liste complete est dans le journal
+
+
 def _code_avant_relance(id_run, choix) -> str:
     try:
         sauvegarde = point_de_rejeu(id_run, ETAPES_REJOUABLES[choix])
@@ -3114,8 +3118,15 @@ def _code_avant_relance(id_run, choix) -> str:
         return f"Relance impossible : {e}"
     version = version_du_checkpoint(id_run, sauvegarde.config["configurable"].get("checkpoint_id"))
     if version:
-        return (f"Le code de output/ est d'abord remis tel qu'avant « {choix} » (version n° {version['n']}) ; "
-                "le code actuel est gardé comme version.")
+        texte = (f"Le code de output/ est d'abord remis tel qu'avant « {choix} » (version n° {version['n']}) ; "
+                 "le code actuel est gardé comme version.")
+        modifies = modifies_a_la_main(sauvegarde.values.get("dossier_docker", "output"), id_run)
+        if modifies:
+            noms = ", ".join(modifies[:MAX_FICHIERS_ANNONCES]) + (" …" if len(modifies) > MAX_FICHIERS_ANNONCES else "")
+            texte += (f" ⚠ {len(modifies)} fichier(s) modifié(s) depuis la fin de la dernière étape (à la main ?) "
+                      f"seront remplacés : {noms}. Pour les retrouver après la relance : « Versions du code », "
+                      "version « avant le rejeu ».")
+        return texte
     if choix == "Product Owner":
         return "Le code actuel de output/ est gardé : les agents le réécrivent."
     return ("Aucune version du code n'est enregistrée avant cette étape (run lancé avant cette mise à jour) : "

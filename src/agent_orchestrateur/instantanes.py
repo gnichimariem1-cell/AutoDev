@@ -130,6 +130,21 @@ def restaurer(dossier: str, id_run: str, numero: int) -> dict:
     return {"reecrits": reecrits, "effaces": effaces}
 
 
+def modifies_a_la_main(dossier: str, id_run: str) -> list[str]:
+    """Fichiers de dossier qui different de la derniere version du run (ajoutes, modifies
+    ou supprimes depuis, donc a la main ou par un autre programme) : ce qu'une relance
+    va remplacer sans que ce soit le travail d'un agent (issue #7). Vide sans version."""
+    versions = lire_versions(id_run)
+    racine = Path(dossier)
+    if not versions or not racine.is_dir():
+        return []
+    attendus = versions[-1]["fichiers"]
+    actuels = set(_gardes(racine))
+    changes = [f for f in actuels if f not in attendus or _empreinte(racine / f) != attendus[f]]
+    changes += [f for f in attendus.keys() - actuels]
+    return sorted(changes)
+
+
 def resume(version: dict) -> str:
     """« 23 ajoutés, 2 modifiés » (ou « aucun changement »)."""
     morceaux = [f"{version[cle]} {nom}" for cle, nom in

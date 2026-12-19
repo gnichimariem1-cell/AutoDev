@@ -23,3 +23,15 @@ def test_relance_demande_confirmation():
     assert app.preparer_relance("run-x", "La ou il s'est arrete (QA backend)")[1]["value"] == "Confirmer la reprise"
     assert app.preparer_relance("", "Developer")[0]["visible"] is False
     assert app.desarmer_relance()["visible"] is False
+
+
+def test_annonce_nomme_les_corrections_faites_a_la_main(agents):
+    """Issue #7 : une correction faite a la main dans output/ est annoncee avant d'etre remplacee."""
+    from pathlib import Path
+    id_run = executer_pipeline(BESOIN)["id_run"]
+    assert "modifié(s) depuis la fin de la dernière étape" not in app.annonce_relance(id_run, "QA backend")
+    Path("output/backend").mkdir(parents=True, exist_ok=True)
+    Path("output/backend/correction.py").write_text("corrige a la main")
+    annonce = app.annonce_relance(id_run, "QA backend")
+    assert "1 fichier(s) modifié(s) depuis la fin de la dernière étape" in annonce
+    assert "backend/correction.py" in annonce and "avant le rejeu" in annonce

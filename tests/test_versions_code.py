@@ -80,3 +80,21 @@ def test_versions_dans_runs_existants(agents):
     liste, confirmation, message = app.confirmer_restauration(id_run, developer)
     assert "Code restauré" in message and Path("output/backend/main.py").read_text() == "v1"
     assert any("avant la restauration" in c for c in liste["choices"])
+
+
+def test_fichiers_modifies_a_la_main_depuis_la_derniere_version(tmp_path, monkeypatch):
+    """Issue #7 : ce qu'une relance va remplacer sans que ce soit le travail d'un agent."""
+    monkeypatch.chdir(tmp_path)
+    sortie = tmp_path / "output"
+    (sortie / "backend").mkdir(parents=True)
+    (sortie / "backend" / "main.py").write_text("v1")
+    (sortie / "backend" / "garde.py").write_text("g")
+    assert instantanes.modifies_a_la_main("output", "run-m") == []  # aucune version
+    instantanes.enregistrer("output", "run-m", "developer", checkpoint="c1")
+    assert instantanes.modifies_a_la_main("output", "run-m") == []
+    (sortie / "backend" / "main.py").write_text("corrige a la main")
+    (sortie / "backend" / "nouveau.py").write_text("x")
+    (sortie / "backend" / "garde.py").unlink()
+    (sortie / ".env").write_text("SECRET=2")  # jamais compte
+    assert instantanes.modifies_a_la_main("output", "run-m") == [
+        "backend/garde.py", "backend/main.py", "backend/nouveau.py"]

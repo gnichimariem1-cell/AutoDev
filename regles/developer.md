@@ -4,6 +4,11 @@
   Pourquoi : les tests appartiennent au Test Agent (TDD).
   Contrôle : AutoDev remet les tests d'origine avant chaque QA et signale toute modification.
 
+- **Dans requirements.txt, des versions recentes sans faille connue : avant de finir, lance `pip-audit -r requirements.txt` s'il est installe et monte chaque bibliotheque signalee a la version corrigee.**
+  Pourquoi : la Sécurité bloque sur une faille connue ; la corriger à la fin impose parfois un changement de version majeur, après que les tests ont été écrits.
+  Origine : issue #10, run Réservation des salles du labo du 20/12/2026 (starlette 0.46.2, PyJWT 2.10.1, python-multipart 0.0.20 : une trentaine de failles).
+  Contrôle : la Sécurité lance pip-audit (bloquant, renvoyé au Developer).
+
 - **Adresses e-mail par defaut (compte administrateur, comptes de demonstration) : un domaine normal (ex : cabinet-medical.fr), jamais .local, .localhost, .test, .invalid ni .example.**
   Pourquoi : la validation des e-mails (EmailStr) les refuse et l'application planterait.
   Origine : Cabinet médical, la connexion de la secrétaire répondait 500. Trouvé par l'Agent E2E.

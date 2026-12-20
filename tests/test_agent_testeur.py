@@ -213,3 +213,43 @@ def test_code_attendu_pas_un_seul_entier():
     assert CasDeTest(**base, code_attendu="201/409").code_attendu == "201/409"
     assert CasDeTest(**base, code_attendu="-").code_attendu == "-"
     assert CasDeTest(**base).code_attendu is None
+
+
+# --- Issue #10 : les tests ne dependent pas de httpx (client de test de Starlette 1.x sur httpx2) ---
+
+def test_usages_httpx_trouves_avec_fichier_et_ligne(tmp_path):
+    from src.agent_test.testeur import usages_httpx
+    (tmp_path / "tests" / "auth").mkdir(parents=True)
+    (tmp_path / "tests" / "conftest.py").write_text(
+        "import httpx\nfrom fastapi.testclient import TestClient\n\nclient = TestClient(app)\n"
+        "client.timeout = httpx.Timeout(10)\n")
+    (tmp_path / "tests" / "auth" / "test_auth.py").write_text("def test_T01(client):\n    client.get('/')\n")
+    assert usages_httpx(str(tmp_path)) == ["tests/conftest.py:1 : import httpx",
+                                           "tests/conftest.py:5 : client.timeout = httpx.Timeout(10)"]
+    assert usages_httpx(str(tmp_path / "absent")) == []
+
+
+def test_tests_avec_httpx_renvoyes_au_test_agent(agents):
+    from src.agent_orchestrateur.orchestrateur import executer_pipeline
+    from src.agent_test.testeur import INTRO_HTTPX
+    from tests.sorties import BESOIN, PLAN_TESTS
+
+    def ecrit_tests_avec_httpx(*args, **kwargs):
+        Path("output/backend/tests").mkdir(parents=True, exist_ok=True)
+        Path("output/backend/tests/conftest.py").write_text("import httpx\n")
+        return PLAN_TESTS
+
+    agents.generer_plan_et_tests.side_effect = ecrit_tests_avec_httpx
+    resultat = executer_pipeline(BESOIN)
+    assert resultat["succes"] is True
+    agents.reviser_tests.assert_called_once()
+    erreurs = agents.reviser_tests.call_args.args[0]
+    assert "tests/conftest.py:1 : import httpx" in erreurs[0]
+    assert agents.reviser_tests.call_args.kwargs["intro"] == INTRO_HTTPX
+
+
+@pytest.mark.parametrize("agent, texte", [("test_agent", "n'importe pas httpx dans les tests"),
+                                          ("developer", "pip-audit -r requirements.txt")])
+def test_regles_issue_10(agent, texte):
+    from src.common.regles import regles_de
+    assert texte in regles_de(agent)

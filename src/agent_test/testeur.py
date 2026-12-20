@@ -163,6 +163,8 @@ Travail demande :
    - un fichier conftest.py qui cree une base SQLite en memoire (StaticPool), cree les tables avec
      `Base.metadata.create_all`, surcharge `get_db` via `app.dependency_overrides` et fournit un
      `fastapi.testclient.TestClient`
+   - utilise ce TestClient seulement par ses methodes de requete (client.get, client.post...) :
+     ne modifie aucun de ses attributs (timeout, base_url...) et n'importe pas httpx
    - un test par cas du plan, dont le nom commence par l'ID du cas (ex : `def test_T01_...`)
    - aucun service externe (pas de PostgreSQL, pas de reseau)
 3. N'ecris AUCUN fichier en dehors de {dossier_backend}/tests/ : pas de code applicatif.
@@ -184,11 +186,32 @@ Quand les fichiers sont ecrits, reponds UNIQUEMENT avec le plan en JSON, sans te
     return plan
 
 
-def reviser_tests(rapport_erreurs: list[str], dossier_backend: str, plan: SortieTestAgent) -> SortieTestAgent:
-    """Appele seulement si le QA echoue encore apres toutes les tentatives du
-    Developer : le Test Agent verifie si ce sont ses tests qui sont faux."""
+# Usages du client de test qui cassent quand Starlette passe en 1.x (client sur httpx2, issue #10)
+MOTIF_HTTPX = re.compile(r"^\s*(import httpx\b|from httpx\b)|\bhttpx\.", re.MULTILINE)
+
+
+def usages_httpx(dossier_backend: str) -> list[str]:
+    """Lignes des tests qui utilisent httpx directement : « tests/conftest.py:82 : ... »."""
+    trouves = []
+    racine = Path(dossier_backend)
+    for fichier in sorted(Path(racine, "tests").rglob("*.py")):
+        for numero, ligne in enumerate(fichier.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if MOTIF_HTTPX.search(ligne):
+                trouves.append(f"{fichier.relative_to(racine).as_posix()}:{numero} : {ligne.strip()}")
+    return trouves
+
+
+INTRO_REVISION = "Le code a ete corrige plusieurs fois mais ces tests echouent toujours :"
+INTRO_HTTPX = ("Ces lignes de tes tests utilisent httpx directement. Corrige-les sans changer ce que les tests "
+               "verifient : le client de test de Starlette 1.x ne repose plus sur httpx (issue #10) :")
+
+
+def reviser_tests(rapport_erreurs: list[str], dossier_backend: str, plan: SortieTestAgent,
+                  intro: str = INTRO_REVISION) -> SortieTestAgent:
+    """Appele si le QA echoue encore apres toutes les tentatives du Developer (le Test
+    Agent verifie si ce sont ses tests qui sont faux), ou si ses tests utilisent httpx."""
     prompt = f"""Tu es l'ingenieur de test qui a ecrit les tests de {dossier_backend}/tests/.
-Le code a ete corrige plusieurs fois mais ces tests echouent toujours :
+{intro}
 {json.dumps(rapport_erreurs, ensure_ascii=False, indent=2)}
 
 Plan de test d'origine :

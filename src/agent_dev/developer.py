@@ -63,7 +63,8 @@ a partir de ce README.md.
 
 {bloc_tests}- respecte ce contrat technique, que les tests utilisent :
 {CONTRAT_TECHNIQUE}
-- ajoute pytest et httpx dans requirements.txt
+- ajoute pytest et httpx dans requirements.txt ; prends des versions recentes, sans faille connue
+  (si pip-audit est installe : `pip-audit -r requirements.txt` avant de finir)
 {bloc_regles('developer')}
 Écris les fichiers directement sur disque."""
 

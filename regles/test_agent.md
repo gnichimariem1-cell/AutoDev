@@ -13,6 +13,11 @@
 - **Adresses e-mail des donnees de test avec un domaine normal (ex : equipe.fr), jamais .local.**
   Pourquoi : la validation des e-mails (EmailStr) refuse les domaines réservés.
 
+- **N'utilise le TestClient que par ses methodes de requete (client.get, client.post, client.put, client.delete...) : ne modifie aucun de ses attributs (timeout, base_url...) et n'importe pas httpx dans les tests.**
+  Pourquoi : la Sécurité impose des versions récentes des bibliothèques, et le client de test de Starlette 1.x ne repose plus sur httpx ; le Developer n'a pas le droit de corriger un test devenu incompatible, et le run finit en ECHEC.
+  Origine : issue #10, run Réservation des salles du labo du 20/12/2026 (`client_test.timeout = httpx.Timeout(...)` dans conftest.py).
+  Contrôle : après le Test Agent, AutoDev cherche httpx dans les tests et les lui renvoie une fois pour correction.
+
 - **En revision, ne jamais rendre un test moins exigeant ni supprimer un cas du plan.**
   Pourquoi : la révision sert à corriger un test faux, pas à faire passer un code faux.
 

@@ -23,7 +23,8 @@ from src.common import consommation
 from src.agent_po.analyse_demande import analyse_active, analyser_demande, resume_pour_le_journal
 from src.agent_architect.architect import generer_architecture
 from src.agent_dev.developer import generer_code, appliquer_corrections
-from src.agent_test.testeur import generer_plan_et_tests, reviser_tests, lire_tests, restaurer_tests
+from src.agent_test.testeur import (generer_plan_et_tests, reviser_tests, lire_tests, restaurer_tests,
+                                   usages_httpx, INTRO_HTTPX)
 from src.agent_frontend.frontend import generer_frontend, appliquer_corrections_frontend
 from src.agent_qa.qa import lancer_tests, lancer_tests_frontend
 from src.agent_qa.controles_code import controler_code, retirer_imports_inutiles
@@ -150,6 +151,15 @@ def noeud_test_agent(etat: EtatPipeline) -> dict:
         # Les anciens cas des user stories non touchees, plus ceux des user stories touchees
         plan = plan.model_copy(update={"cas": modif.fusionner_cas(
             etat["plan_tests_avant"].cas, plan.cas, modif.ids_touches(etat["changements_us"]))})
+    httpx_utilise = usages_httpx(etat["dossier_backend"])
+    if httpx_utilise:  # issue #10 : ces tests casseraient au premier changement de version de Starlette
+        logger.warning("Test Agent : httpx utilise dans les tests, renvoye pour correction : %s", " ; ".join(httpx_utilise))
+        plan = reviser_tests([f"{u} : n'utilise pas httpx dans les tests, seulement les methodes de requete du TestClient "
+                              "(client.get, client.post...), sans modifier ses attributs" for u in httpx_utilise],
+                             etat["dossier_backend"], plan, intro=INTRO_HTTPX)
+        reste = usages_httpx(etat["dossier_backend"])
+        if reste:
+            logger.warning("Test Agent : httpx encore utilise dans les tests apres correction : %s", " ; ".join(reste))
     logger.info("[3/9] Test Agent : OK (%d cas de test, %d fichiers)", len(plan.cas), len(plan.fichiers_tests))
     return {"plan_tests": plan, "tests_originaux": lire_tests(etat["dossier_backend"])}
 

@@ -74,3 +74,18 @@ def test_pipeline_ne_corrige_pas_une_erreur_environnement_docker(agents):
     assert resultat["etape"] == "docker"
     assert resultat["tentative_docker"] == 1
     agents.appliquer_corrections_dockerisation.assert_not_called()
+
+
+def test_message_de_fin_de_run_dit_le_meme_statut_que_l_interface():
+    """Issue #12 : le journal n'annonce plus SUCCES pour un run en ECHECS E2E ou en VALIDATION INCOMPLETE."""
+    from types import SimpleNamespace as NS
+    from src.agent_orchestrateur.orchestrateur import message_fin_de_run
+    besoin = NS(titre_projet="Salles")
+    reussi = NS(echecs=[], docker_disponible=True, navigateur=True, erreurs=[])
+    assert "avec SUCCES" in message_fin_de_run({"besoin": besoin, "rapport_e2e": reussi})
+    en_echec = NS(echecs=["E08", "E25"], docker_disponible=True, navigateur=True, erreurs=[])
+    message = message_fin_de_run({"besoin": besoin, "rapport_e2e": en_echec})
+    assert "ECHECS E2E" in message and "SUCCES" not in message and "2 scenario" in message
+    sans_docker = NS(docker_disponible=False)
+    message = message_fin_de_run({"besoin": besoin, "rapport_validation_docker": sans_docker})
+    assert "VALIDATION INCOMPLETE" in message and "SUCCES" not in message

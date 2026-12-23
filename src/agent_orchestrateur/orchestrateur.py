@@ -170,7 +170,19 @@ def _suivre(entree, config: dict, etat: dict):
         return
 
     if etat["succes"]:
-        logger.info("=== Run termine avec SUCCES pour '%s' ===", etat["besoin"].titre_projet)
+        logger.info("%s", message_fin_de_run(etat))
+
+
+def message_fin_de_run(etat) -> str:
+    """Ligne du journal a la fin d'un run : le meme statut que celui affiche dans Runs existants
+    (issue #12 : le journal annoncait SUCCES pour un run en ECHECS E2E ou en VALIDATION INCOMPLETE)."""
+    titre = etat["besoin"].titre_projet
+    if etapes_non_effectuees(etat):
+        return f"=== Run termine avec VALIDATION INCOMPLETE pour '{titre}' (Docker non joignable ou navigateur absent) ==="
+    echecs = getattr(etat.get("rapport_e2e"), "echecs", None)
+    if echecs:
+        return f"=== Run termine avec ECHECS E2E pour '{titre}' ({len(echecs)} scenario(s) encore en echec) ==="
+    return f"=== Run termine avec SUCCES pour '{titre}' ==="
 
 
 def executer_pipeline_en_direct(besoin: BesoinUtilisateur, dossier_backend="output/backend", dossier_frontend="output/frontend", dossier_docker="output"):

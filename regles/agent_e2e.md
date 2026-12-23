@@ -44,6 +44,18 @@
 - **En tete du fichier de scenarios, ecris en commentaire un tableau de couverture : user story → scenarios API et interface.**
   Pourquoi : on voit d'un coup d'œil quelle user story n'est pas couverte.
 
+## Donnees partagees entre scenarios
+
+- **Quand un scenario fait plusieurs reservations ou rendez-vous a des dates differentes, calcule des dates DISTINCTES : ajouter N jours civils puis decaler au prochain jour ouvre peut donner deux fois le meme jour (samedi et dimanche tombent tous les deux sur le lundi). Fabrique la liste des dates en avancant d'un jour ouvre a chaque fois, et verifie que len(set(dates)) == len(dates).**
+  Pourquoi : deux reservations au meme creneau sont refusees (409) quand le jour tire au hasard est un jeudi ou un vendredi : le scenario echoue une fois sur deux ou trois sans que l'application ait un defaut.
+  Origine : FR-07 Réservation des salles, E08, echec le 20/12 et le 23/12.
+  Controle : le tri des echecs des Tests E2E (un echec de ce genre revient a l'Agent E2E).
+
+- **Les scenarios partagent la meme base : ne compte jamais les lignes d'une liste commune a tous les scenarios (validations en attente, liste d'attente, planning...) comme si elle ne contenait que ce que le scenario a cree. Verifie les lignes du scenario (par leur texte), ou, si tu dois vider la liste, repete le nettoyage jusqu'a ce qu'elle soit vide : refuser ou annuler un element peut en faire passer un autre en attente (liste d'attente).**
+  Pourquoi : un nettoyage en une seule passe laisse les elements promus, et le scenario attend 4 lignes alors qu'il en voit 6.
+  Origine : FR-07 Réservation des salles, demande de modification (liste d'attente), E25, echec aux 3 essais.
+  Controle : le tri des echecs des Tests E2E (un echec de ce genre revient a l'Agent E2E).
+
 ## Standards GENIELab : frontend
 
 - **Pour chaque action qui cree, modifie ou supprime, un scenario d'interface verifie que la liste affichee se met a jour sans recharger la page.**

@@ -206,12 +206,28 @@ def fonctionnalites_manquantes(fonctionnalites: list[str], sortie: SortiePO) -> 
     return manquantes
 
 
+def fonctionnalites_retirees(besoin: BesoinUtilisateur, manquantes: list[str]) -> list[str]:
+    """Parmi les fonctionnalites sans user story, celles dont l'utilisateur a refuse la story a la
+    relecture (lignes « - retirer la user story USn (titre) » des precisions) : le Product Owner
+    ne doit ni les redemander ni les rajouter (issue #9)."""
+    titres = [m.group(1) for m in re.finditer(r"^- retirer la user story US\d+ \((.*)\)\s*$",
+                                             besoin.description, re.MULTILINE)]
+    racines_titres = [r for r in (_racines(t) for t in titres) if r]
+    retirees = []
+    for fonctionnalite in manquantes:
+        racines = _racines(fonctionnalite)
+        if racines and any(racines <= r or r <= racines for r in racines_titres):
+            retirees.append(fonctionnalite)
+    return retirees
+
+
 def _completer(sortie: SortiePO, manquantes: list[str]) -> SortiePO:
-    """Dernier recours : une user story simple pour chaque fonctionnalite encore oubliee."""
+    """Dernier recours : une user story simple pour chaque fonctionnalite encore oubliee.
+    Les identifiants continuent apres le plus grand existant (des ids peuvent manquer, issue #9)."""
     stories = list(sortie.user_stories)
     for fonctionnalite in manquantes:
         stories.append(UserStory(
-            id=f"US{len(stories) + 1}",
+            id=f"US{_prochain_numero(SortiePO(user_stories=stories, questions=[]))}",
             titre=fonctionnalite[:1].upper() + fonctionnalite[1:],
             description=f"L'utilisateur doit pouvoir : {fonctionnalite}.",
             criteres_acceptation=[f"La fonctionnalite « {fonctionnalite} » est disponible et fonctionne"],
@@ -264,11 +280,16 @@ def generer_user_stories(besoin: BesoinUtilisateur) -> SortiePO:
     prompt = PROMPT_TEMPLATE.format(besoin_json=besoin.model_dump_json(indent=2, exclude=CHAMPS_SUIVI_BESOIN)) + bloc_regles("product_owner")
     sortie = _demander(prompt)
 
-    manquantes = fonctionnalites_manquantes(besoin.fonctionnalites_cles, sortie)
+    manquantes = _sans_les_retirees(besoin, fonctionnalites_manquantes(besoin.fonctionnalites_cles, sortie))
     if manquantes:
         sortie = _demander(prompt + CONSIGNE_COMPLEMENT.format(
             oubliees=", ".join(manquantes), precedente=sortie.model_dump_json(indent=2)))
-        manquantes = fonctionnalites_manquantes(besoin.fonctionnalites_cles, sortie)
+        manquantes = _sans_les_retirees(besoin, fonctionnalites_manquantes(besoin.fonctionnalites_cles, sortie))
         if manquantes:
             sortie = _completer(sortie, manquantes)
     return sortie
+
+
+def _sans_les_retirees(besoin: BesoinUtilisateur, manquantes: list[str]) -> list[str]:
+    retirees = set(fonctionnalites_retirees(besoin, manquantes))
+    return [f for f in manquantes if f not in retirees]

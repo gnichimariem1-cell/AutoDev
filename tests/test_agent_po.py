@@ -139,3 +139,35 @@ def test_erreur_du_moteur_pas_redemandee():
             pytest.raises(RuntimeError, match="5-hour limit"):
         generer_user_stories(BESOIN_STOCK)
     assert claude.call_count == 1
+
+
+def _us(identifiant, titre):
+    return {"id": identifiant, "titre": titre, "description": "d", "criteres_acceptation": ["c"], "priorite": "haute"}
+
+
+@patch("src.agent_po.product_owner.subprocess.run")
+def test_story_refusee_a_la_relecture_n_est_pas_rajoutee(mock_run):
+    """Issue #9 : une fonctionnalite dont la story a ete refusee ne revient pas (ni demandee ni rajoutee)."""
+    mock_run.return_value = _reponse_claude([_us("US1", "Se connecter"), _us("US3", "Reserver une salle")])
+    besoin = BesoinUtilisateur(
+        titre_projet="x", utilisateurs_cibles="z",
+        description="Application de salles.\n\nPrecisions apres relecture des user stories : decisions de "
+                    "l'utilisateur sur les user stories, a appliquer telles quelles :\n"
+                    "- retirer la user story US2 (Rechercher une salle libre par date et nombre de places)",
+        fonctionnalites_cles=["se connecter", "rechercher une salle libre par date et nombre de places",
+                              "reserver une salle"])
+    resultat = generer_user_stories(besoin)
+    assert mock_run.call_count == 1
+    assert [us.id for us in resultat.user_stories] == ["US1", "US3"]
+
+
+@patch("src.agent_po.product_owner.subprocess.run")
+def test_fonctionnalite_oubliee_est_rajoutee_avec_un_id_libre(mock_run):
+    """Issue #9 : la story rajoutee en dernier recours prend le plus grand id + 1, jamais un id deja pris."""
+    mock_run.return_value = _reponse_claude([_us("US1", "Se connecter"), _us("US3", "Reserver une salle")])
+    besoin = BesoinUtilisateur(titre_projet="x", description="y", utilisateurs_cibles="z",
+                               fonctionnalites_cles=["se connecter", "reserver une salle", "exporter en csv"])
+    resultat = generer_user_stories(besoin)
+    ids = [us.id for us in resultat.user_stories]
+    assert ids == ["US1", "US3", "US4"] and len(set(ids)) == len(ids)
+    assert resultat.user_stories[-1].titre == "Exporter en csv"

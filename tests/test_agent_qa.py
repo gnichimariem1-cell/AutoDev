@@ -257,8 +257,18 @@ def _faux_venv(appels):
         appels.append(commande)
         if commande[1:3] == ["-m", "venv"]:
             Path(commande[-1]).mkdir(parents=True, exist_ok=True)
+        if commande[1:4] == ["-m", "pip", "install"]:
+            # comme un vrai pip : un dossier .dist-info par paquet du requirements.txt
+            site = Path(commande[0]).parent.parent / "lib" / "python3.11" / "site-packages"
+            for nom in qa_noms(Path(commande[-1]).read_text()):
+                (site / f"{nom}-1.0.dist-info").mkdir(parents=True, exist_ok=True)
         return MagicMock(returncode=0, stdout="", stderr="")
     return executer
+
+
+def qa_noms(texte):
+    from src.agent_qa import qa
+    return qa._noms_requirements(texte)
 
 
 @patch("src.agent_qa.qa.subprocess.run")
@@ -308,3 +318,36 @@ def test_echec_d_installation_nomme_le_fichier(tmp_path, monkeypatch):
     with patch("src.agent_qa.qa.subprocess.run", return_value=MagicMock(returncode=1, stdout="", stderr="boom")):
         with pytest.raises(RuntimeError, match="requirements.txt"):
             qa._installer_dependances(str(tmp_path / "backend"), {})
+
+
+@patch("src.agent_qa.qa.subprocess.run")
+def test_venv_marque_installe_mais_vide_est_refait(mock_run, tmp_path, monkeypatch):
+    """Issue #11 : un environnement avec son marqueur .installe mais sans les paquets est recree,
+    et les paquets s'installent chez lui meme quand le systeme les a deja (--ignore-installed)."""
+    from src.agent_qa import qa
+    monkeypatch.setattr(qa, "DOSSIER_VENVS", tmp_path / "venvs")
+    (tmp_path / "backend").mkdir()
+    requirements = tmp_path / "backend" / "requirements.txt"
+    requirements.write_text("fastapi==0.110.0\nSQLAlchemy>=2.0  # base\npytest>=8.0\n")
+    appels = []
+    mock_run.side_effect = _faux_venv(appels)
+    python = qa._installer_dependances(str(tmp_path / "backend"), {})
+    assert "--ignore-installed" in appels[1] and len(appels) == 2
+    # le venv perd ses paquets (autre image, dossier abime) mais garde .installe
+    venv = Path(python).parent.parent
+    import shutil
+    shutil.rmtree(venv / "lib")
+    assert (venv / ".installe").exists()
+    appels.clear()
+    assert qa._installer_dependances(str(tmp_path / "backend"), {}) == python
+    assert [c[1:3] for c in appels] == [["-m", "venv"], ["-m", "pip"]]
+    # complet de nouveau : plus rien a refaire
+    appels.clear()
+    qa._installer_dependances(str(tmp_path / "backend"), {})
+    assert appels == []
+
+
+def test_noms_du_requirements_txt():
+    from src.agent_qa import qa
+    texte = "# commentaire\nfastapi==0.167.0\nSQLAlchemy[asyncio]>=2.0 ; python_version > '3.9'\n-r autre.txt\npython_multipart\n"
+    assert qa._noms_requirements(texte) == {"fastapi", "sqlalchemy", "python-multipart"}

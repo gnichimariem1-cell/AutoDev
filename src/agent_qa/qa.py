@@ -36,6 +36,38 @@ def _python_du_venv(venv: Path) -> Path:
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def _nom_normalise(nom: str) -> str:
+    return re.sub(r"[-_.]+", "-", nom).lower()
+
+
+def _noms_requirements(texte: str) -> set[str]:
+    """Noms des paquets d'un requirements.txt (sans versions, extras, marqueurs ni options)."""
+    noms = set()
+    for ligne in texte.splitlines():
+        ligne = ligne.split("#")[0].strip()
+        if not ligne or ligne.startswith("-") or "://" in ligne or ligne.startswith((".", "/")):
+            continue
+        m = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", ligne)
+        if m:
+            noms.add(_nom_normalise(m.group(0)))
+    return noms
+
+
+def _paquets_du_venv(venv: Path) -> set[str]:
+    """Paquets installes dans l'environnement lui-meme (pas ceux d'AutoDev qu'il laisse voir)."""
+    noms = set()
+    for dossier in [*venv.glob("lib/python*/site-packages"), venv / "Lib" / "site-packages"]:
+        for info in dossier.glob("*.dist-info"):
+            noms.add(_nom_normalise(info.name[: -len(".dist-info")].rsplit("-", 1)[0]))
+    return noms
+
+
+def _venv_complet(venv: Path, requirements: Path) -> bool:
+    """Un environnement marque « installe » mais vide (ou abime) doit etre refait (issue #11)."""
+    return (venv / ".installe").exists() and _noms_requirements(
+        requirements.read_text(encoding="utf-8", errors="replace")) <= _paquets_du_venv(venv)
+
+
 def _installer_dependances(dossier_code: str, env: dict) -> str:
     """Installe les dependances du backend genere dans un environnement a lui et renvoie
     le Python a utiliser pour pytest. Jamais dans l'environnement d'AutoDev (issue #6 :
@@ -48,9 +80,11 @@ def _installer_dependances(dossier_code: str, env: dict) -> str:
     empreinte = hashlib.sha256(requirements.read_bytes()).hexdigest()[:16]
     venv = (DOSSIER_VENVS / empreinte).resolve()
     python = _python_du_venv(venv)
-    if not (venv / ".installe").exists():
+    if not _venv_complet(venv, requirements):
+        # --ignore-installed : les paquets du projet s'installent chez lui meme quand AutoDev (ou
+        # une ancienne installation) les a deja ; sinon pip repond « deja satisfait » et l'environnement reste vide
         etapes = [([sys.executable, "-m", "venv", "--clear", "--system-site-packages", str(venv)], "creation"),
-                  ([str(python), "-m", "pip", "install", "-r", str(requirements)], "installation")]
+                  ([str(python), "-m", "pip", "install", "--ignore-installed", "-r", str(requirements)], "installation")]
         for commande, quoi in etapes:
             resultat = subprocess.run(commande, capture_output=True, text=True, env=env)
             if resultat.returncode != 0:
